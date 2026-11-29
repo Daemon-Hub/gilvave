@@ -143,7 +143,17 @@ pub fn ChannelPanel() -> View {
             context.text.set(vec![]);
             context.voice.set(vec![]);
             spawn_local_scoped(async move {
+                let is_same_server = || {
+                    server_context
+                        .current
+                        .with_untracked(|s| s.as_ref().map(|srv| srv.id))
+                        == Some(server_id)
+                };
+
                 let cached = CacheService::get_cached_channels(server_id).await;
+                if !is_same_server() {
+                    return;
+                }
                 if !cached.is_empty() {
                     let mut text_channels = Vec::new();
                     let mut voice_channels = Vec::new();
@@ -151,6 +161,7 @@ pub fn ChannelPanel() -> View {
                         match channel.r#type {
                             ChannelType::TEXT => text_channels.push(channel),
                             ChannelType::VOICE => voice_channels.push(channel),
+                            ChannelType::DIRECT => {}
                         }
                     }
                     context.text.set(text_channels);
@@ -159,12 +170,16 @@ pub fn ChannelPanel() -> View {
 
                 if let Ok(channels) = Api::get_server_channels(server_id).await {
                     CacheService::sync_cached_channels(server_id, channels.clone()).await;
+                    if !is_same_server() {
+                        return;
+                    }
                     let mut text_channels = Vec::with_capacity(channels.len());
                     let mut voice_channels = Vec::with_capacity(channels.len());
                     for channel in channels {
                         match channel.r#type {
                             ChannelType::TEXT => text_channels.push(channel),
                             ChannelType::VOICE => voice_channels.push(channel),
+                            ChannelType::DIRECT => {}
                         }
                     }
                     context.text.set(text_channels);
@@ -200,11 +215,12 @@ pub fn ChannelPanel() -> View {
                 }
                 div(class=text_group_class) {
                     div(class="channel-group-inner") {
-                        Indexed(
+                        Keyed(
                             list=context.text,
                             view=|channel| { view! {
                                 ChannelItem(channel_view=channel)
                             }},
+                            key=|ch| ch.id,
                         )
                     }
                 }
@@ -230,11 +246,12 @@ pub fn ChannelPanel() -> View {
                 }
                 div(class=voice_group_class) {
                     div(class="channel-group-inner") {
-                        Indexed(
+                        Keyed(
                             list=context.voice,
                             view=|channel| { view! {
                                 ChannelItem(channel_view=channel)
                             }},
+                            key=|ch| ch.id,
                         )
                     }
                 }

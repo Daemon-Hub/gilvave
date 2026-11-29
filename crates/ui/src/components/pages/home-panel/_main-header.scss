@@ -210,7 +210,7 @@
         height: 100%;
         background: transparent;
         border: none;
-        outline: none;
+        @include focus-visible-ring;
         color: $color-text-heading;
         font-family: inherit;
         font-size: 13px;

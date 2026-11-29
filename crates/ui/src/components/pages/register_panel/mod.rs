@@ -8,10 +8,7 @@ pub(crate) use waiting_confirmation::WaitingConfirmationStage;
 
 use serde::Deserialize;
 use std::rc::Rc;
-use sycamore::{
-    prelude::*,
-    web::{console_error, console_log, events::SubmitEvent},
-};
+use sycamore::{prelude::*, web::events::SubmitEvent};
 use validator::Validate;
 
 use crate::{
@@ -183,7 +180,6 @@ pub fn RegisterPanel(props: RegisterFormProps) -> View {
                                     }
 
                                     if login_res.is_ok() {
-                                        console_log!("Email confirmed and autologin succeeded!");
                                         is_waiting_confirmation.set(false);
                                         screen_wrapper.set(ActiveScreen::Home);
                                         break;
@@ -192,7 +188,6 @@ pub fn RegisterPanel(props: RegisterFormProps) -> View {
                             });
                         }
                         Err(err) => {
-                            console_error!("{err:#?}");
                             let msg = if !err.1.trim().is_empty() {
                                 err.1
                             } else {
@@ -245,7 +240,6 @@ pub fn RegisterPanel(props: RegisterFormProps) -> View {
 
             match res {
                 Ok(_) => {
-                    console_log!("Manual login verification succeeded!");
                     is_waiting_confirmation.set(false);
                     screen_wrapper.set(ActiveScreen::Home);
                 }

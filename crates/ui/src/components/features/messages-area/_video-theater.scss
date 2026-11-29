@@ -88,16 +88,16 @@
             width: 40px;
             height: 40px;
             border-radius: $radius-md;
-            background: rgba(255, 255, 255, 0.08);
+            background: $color-white-alpha-08;
             backdrop-filter: blur(16px);
             -webkit-backdrop-filter: blur(16px);
-            border: 1px solid rgba(255, 255, 255, 0.15);
+            border: 1px solid $color-white-alpha-15;
             color: $color-text-label;
             display: flex;
             align-items: center;
             justify-content: center;
             cursor: pointer;
-            outline: none;
+            @include focus-visible-ring;
             transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
             position: relative;
             overflow: hidden;
@@ -115,7 +115,7 @@
             }
 
             &:hover {
-                background: rgba(255, 255, 255, 0.16);
+                background: $color-white-alpha-16;
                 border-color: $color-primary-alpha-50;
                 color: $color-text-white;
                 box-shadow: 0 0 16px $color-primary-alpha-40, 0 4px 14px $color-black-alpha-50;
@@ -156,7 +156,7 @@
             box-shadow:
                 0 20px 50px $color-black-alpha-75,
                 0 0 36px $color-primary-alpha-20;
-            outline: none;
+            @include focus-visible-ring;
             cursor: pointer;
         }
 
@@ -169,7 +169,7 @@
             height: 76px;
             border-radius: 50%;
             border: none;
-            outline: none;
+            @include focus-visible-ring;
             background: linear-gradient(135deg, $color-primary, $color-primary-hover);
             box-shadow:
                 0 0 36px $color-primary-alpha-50,

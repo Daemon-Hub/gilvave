@@ -194,7 +194,13 @@ pub(crate) fn ActionIslands() -> View {
                             title=card_title,
                             on:click=move |_| {
                                 if let Some(url) = &url_click {
-                                    modal_context.lightbox_image.set(Some((url.clone(), name_click.clone())));
+                                    modal_context.active_fullscreen_video.set(Some(
+                                        crate::components::common::media::ActiveFullscreenVideo {
+                                            url: url.clone(),
+                                            title: name_click.clone(),
+                                            initial_time: 0.0,
+                                        },
+                                    ));
                                 }
                             },
                         ) {
@@ -418,8 +424,10 @@ pub(crate) fn ActionIslands() -> View {
                                                     }
                                                 });
                                                 if let Some(fid) = efid {
-                                                    sycamore::futures::spawn_local_scoped(async move {
-                                                        let _ = crate::http::api::Api::delete_file(fid).await;
+                                                    modal_context.pending_deleted_file_ids.update(|ids| {
+                                                        if !ids.contains(&fid) {
+                                                            ids.push(fid);
+                                                        }
                                                     });
                                                 }
                                             }
@@ -439,9 +447,13 @@ pub(crate) fn ActionIslands() -> View {
                                                     }
                                                     *list = retained;
                                                 });
-                                                for fid in files_to_delete {
-                                                    sycamore::futures::spawn_local_scoped(async move {
-                                                        let _ = crate::http::api::Api::delete_file(fid).await;
+                                                if !files_to_delete.is_empty() {
+                                                    modal_context.pending_deleted_file_ids.update(|ids| {
+                                                        for fid in files_to_delete {
+                                                            if !ids.contains(&fid) {
+                                                                ids.push(fid);
+                                                            }
+                                                        }
                                                     });
                                                 }
                                             }
@@ -461,9 +473,13 @@ pub(crate) fn ActionIslands() -> View {
                                                     }
                                                     *list = retained;
                                                 });
-                                                for fid in files_to_delete {
-                                                    sycamore::futures::spawn_local_scoped(async move {
-                                                        let _ = crate::http::api::Api::delete_file(fid).await;
+                                                if !files_to_delete.is_empty() {
+                                                    modal_context.pending_deleted_file_ids.update(|ids| {
+                                                        for fid in files_to_delete {
+                                                            if !ids.contains(&fid) {
+                                                                ids.push(fid);
+                                                            }
+                                                        }
                                                     });
                                                 }
                                             }
@@ -483,31 +499,33 @@ pub(crate) fn ActionIslands() -> View {
                                                     }
                                                     *list = retained;
                                                 });
-                                                for fid in files_to_delete {
-                                                    sycamore::futures::spawn_local_scoped(async move {
-                                                        let _ = crate::http::api::Api::delete_file(fid).await;
+                                                if !files_to_delete.is_empty() {
+                                                    modal_context.pending_deleted_file_ids.update(|ids| {
+                                                        for fid in files_to_delete {
+                                                            if !ids.contains(&fid) {
+                                                                ids.push(fid);
+                                                            }
+                                                        }
                                                     });
                                                 }
                                             }
                                             ConfirmTarget::CancelEdit => {
                                                 modal_context.editing_message.set(None);
                                                 modal_context.draft_message.set(String::new());
+                                                modal_context.pending_deleted_file_ids.set(Vec::new());
                                                 modal_context.pending_attachments.update(|list| {
                                                     for a in list.drain(..) {
                                                         a.revoke();
                                                     }
                                                 });
                                                 #[cfg(target_arch = "wasm32")]
-                                                if let Some(window) = web_sys::window() {
-                                                    if let Some(doc) = window.document() {
-                                                        if let Ok(Some(editor)) = doc.query_selector(".chat-input") {
-                                                            if let Ok(html_el) = editor.dyn_into::<web_sys::HtmlElement>() {
+                                                if let Some(window) = web_sys::window()
+                                                    && let Some(doc) = window.document()
+                                                        && let Ok(Some(editor)) = doc.query_selector(".chat-input")
+                                                            && let Ok(html_el) = editor.dyn_into::<web_sys::HtmlElement>() {
                                                                 crate::components::common::sync_editor_content(&html_el, "");
                                                                 let _ = html_el.set_attribute("data-empty", "true");
                                                             }
-                                                        }
-                                                    }
-                                                }
                                             }
                                         }
                                         confirm_target.set(None);

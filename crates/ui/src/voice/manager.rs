@@ -1,3 +1,8 @@
+use futures_channel::oneshot;
+use futures_util::{
+    future::{Either, select},
+    lock::Mutex,
+};
 use std::cell::RefCell;
 use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
@@ -19,10 +24,14 @@ use crate::{
 };
 
 type ScreenEndedClosure = Rc<RefCell<Option<Closure<dyn Fn()>>>>;
+type PublisherAnswer = Rc<RefCell<Option<oneshot::Sender<Result<(), String>>>>>;
+const PUBLISHER_ANSWER_TIMEOUT_MS: u32 = 10_000;
 
 struct ActiveCall {
     channel_id: ChannelId,
     publisher_pc: RtcPeerConnection,
+    publisher_negotiation: Rc<Mutex<()>>,
+    publisher_answer: PublisherAnswer,
     subscriber_pc: RtcPeerConnection,
     pending_pub_candidates: Rc<RefCell<Vec<RtcIceCandidateInit>>>,
     pending_sub_candidates: Rc<RefCell<Vec<RtcIceCandidateInit>>>,
@@ -38,12 +47,14 @@ struct ActiveCall {
     camera_sender: Rc<RefCell<Option<web_sys::RtcRtpSender>>>,
     screen_stream: Rc<RefCell<Option<MediaStream>>>,
     screen_sender: Rc<RefCell<Option<web_sys::RtcRtpSender>>>,
+    screen_audio_sender: Rc<RefCell<Option<web_sys::RtcRtpSender>>>,
     _on_screen_ended: ScreenEndedClosure,
 }
 
 thread_local! {
     static ACTIVE_CALL: Rc<RefCell<Option<ActiveCall>>> = Rc::new(RefCell::new(None));
     static PENDING_REMOTE_VIDEO_TRACKS: RefCell<Vec<(MediaStream, MediaStreamTrack, String, String)>> = const { RefCell::new(Vec::new()) };
+    static CONNECT_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 fn get_active_call_cell() -> Rc<RefCell<Option<ActiveCall>>> {
@@ -75,11 +86,20 @@ impl VoiceManager {
         voice_ctx: VoiceContext,
         user_profile: UserProfileContext,
     ) -> Result<(), String> {
+        let connect_gen = CONNECT_GENERATION.with(|c| {
+            let next = c.get().wrapping_add(1);
+            c.set(next);
+            next
+        });
+
         if let Some(current_cid) = Self::active_channel_id() {
             if current_cid == channel_id {
                 return Ok(());
             }
-            Self::disconnect(voice_ctx, user_profile.user_id.get()).await;
+            Self::disconnect_call(voice_ctx, user_profile.user_id.get()).await;
+            if CONNECT_GENERATION.with(std::cell::Cell::get) != connect_gen {
+                return Ok(());
+            }
         }
 
         voice_ctx
@@ -87,33 +107,76 @@ impl VoiceManager {
             .set(VoiceConnectionStatus::Connecting);
         voice_ctx.current_channel_id.set(Some(channel_id));
 
-        if let Err(e) = WsService::join_voice_channel(channel_id).await {
-            voice_ctx
-                .connection_status
-                .set(VoiceConnectionStatus::Disconnected);
-            voice_ctx.current_channel_id.set(None);
-            return Err(format!("Failed to join voice channel via WS: {e}"));
-        }
-
-        let window = web_sys::window().ok_or_else(|| "Window not found".to_string())?;
+        let window = match web_sys::window() {
+            Some(w) => w,
+            None => {
+                voice_ctx
+                    .connection_status
+                    .set(VoiceConnectionStatus::Disconnected);
+                voice_ctx.current_channel_id.set(None);
+                return Err("Window not found".to_string());
+            }
+        };
         let nav = window.navigator();
-        let media_devices = nav.media_devices().map_err(|e| format!("{e:?}"))?;
+        let media_devices = match nav.media_devices() {
+            Ok(md) => md,
+            Err(e) => {
+                voice_ctx
+                    .connection_status
+                    .set(VoiceConnectionStatus::Disconnected);
+                voice_ctx.current_channel_id.set(None);
+                return Err(format!("{e:?}"));
+            }
+        };
 
         let constraints = web_sys::MediaStreamConstraints::new();
         constraints.set_audio(&true.into());
         constraints.set_video(&false.into());
 
-        let stream_promise = media_devices
-            .get_user_media_with_constraints(&constraints)
-            .map_err(|e| format!("Microphone access error: {e:?}"))?;
+        let stream_promise = match media_devices.get_user_media_with_constraints(&constraints) {
+            Ok(p) => p,
+            Err(e) => {
+                voice_ctx
+                    .connection_status
+                    .set(VoiceConnectionStatus::Disconnected);
+                voice_ctx.current_channel_id.set(None);
+                return Err(format!("Microphone access error: {e:?}"));
+            }
+        };
 
-        let stream_js = wasm_bindgen_futures::JsFuture::from(stream_promise)
-            .await
-            .map_err(|e| format!("Failed to acquire microphone: {e:?}"))?;
+        let stream_js = match wasm_bindgen_futures::JsFuture::from(stream_promise).await {
+            Ok(s) => s,
+            Err(e) => {
+                if CONNECT_GENERATION.with(std::cell::Cell::get) == connect_gen {
+                    voice_ctx
+                        .connection_status
+                        .set(VoiceConnectionStatus::Disconnected);
+                    voice_ctx.current_channel_id.set(None);
+                }
+                return Err(format!("Failed to acquire microphone: {e:?}"));
+            }
+        };
 
         let mic_stream: MediaStream = stream_js.unchecked_into();
+        let stop_mic = |ms: &MediaStream| {
+            for t in ms.get_tracks().iter() {
+                let track: MediaStreamTrack = t.unchecked_into();
+                track.stop();
+            }
+        };
+
+        if CONNECT_GENERATION.with(std::cell::Cell::get) != connect_gen {
+            stop_mic(&mic_stream);
+            return Ok(());
+        }
+
         let audio_tracks = mic_stream.get_audio_tracks();
         if audio_tracks.length() == 0 {
+            stop_mic(&mic_stream);
+            voice_ctx
+                .connection_status
+                .set(VoiceConnectionStatus::Disconnected);
+            voice_ctx.current_channel_id.set(None);
             return Err("No audio tracks in media stream".to_string());
         }
         let mic_track: MediaStreamTrack = audio_tracks.get(0).unchecked_into();
@@ -122,9 +185,47 @@ impl VoiceManager {
             mic_track.set_enabled(false);
         }
 
-        let pub_config = create_rtc_configuration().map_err(|e| format!("{e:?}"))?;
-        let publisher_pc =
-            RtcPeerConnection::new_with_configuration(&pub_config).map_err(|e| format!("{e:?}"))?;
+        let pub_config = match create_rtc_configuration() {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                stop_mic(&mic_stream);
+                voice_ctx
+                    .connection_status
+                    .set(VoiceConnectionStatus::Disconnected);
+                voice_ctx.current_channel_id.set(None);
+                return Err(format!("{e:?}"));
+            }
+        };
+        let publisher_pc = match RtcPeerConnection::new_with_configuration(&pub_config) {
+            Ok(pc) => pc,
+            Err(e) => {
+                stop_mic(&mic_stream);
+                voice_ctx
+                    .connection_status
+                    .set(VoiceConnectionStatus::Disconnected);
+                voice_ctx.current_channel_id.set(None);
+                return Err(format!("{e:?}"));
+            }
+        };
+
+        if let Err(e) = WsService::join_voice_channel(channel_id).await {
+            stop_mic(&mic_stream);
+            publisher_pc.close();
+            if CONNECT_GENERATION.with(std::cell::Cell::get) == connect_gen {
+                voice_ctx
+                    .connection_status
+                    .set(VoiceConnectionStatus::Disconnected);
+                voice_ctx.current_channel_id.set(None);
+            }
+            return Err(format!("Failed to join voice channel via WS: {e}"));
+        }
+
+        if CONNECT_GENERATION.with(std::cell::Cell::get) != connect_gen {
+            stop_mic(&mic_stream);
+            publisher_pc.close();
+            let _ = WsService::left_voice_channel(channel_id).await;
+            return Ok(());
+        }
 
         publisher_pc.add_track_0(&mic_track, &mic_stream);
 
@@ -171,6 +272,7 @@ impl VoiceManager {
         let my_user_id_signal = user_profile.user_id;
         let remote_video_streams_signal = voice_ctx.remote_video_streams;
         let remote_screen_streams_signal = voice_ctx.remote_screen_streams;
+        let remote_screen_audio_streams_signal = voice_ctx.remote_screen_audio_streams;
         let participants_signal = voice_ctx.participants;
 
         let on_subscriber_track = Closure::<dyn Fn(RtcTrackEvent)>::new(
@@ -187,27 +289,49 @@ impl VoiceManager {
                 );
 
                 if track_kind == "audio" {
+                    let incoming_streams = evt.streams();
+                    let incoming_stream_id = if incoming_streams.length() > 0 {
+                        incoming_streams.get(0).unchecked_into::<MediaStream>().id()
+                    } else {
+                        String::new()
+                    };
+                    let track_id = track.id();
+                    let screen_audio_user = incoming_stream_id
+                        .strip_prefix("screen-audio-stream-")
+                        .or_else(|| track_id.strip_prefix("screen-audio-"))
+                        .and_then(|raw| raw.parse::<UserId>().ok());
+
                     let stream = match MediaStream::new() {
                         Ok(s) => {
                             s.add_track(&track);
                             s
                         }
                         Err(_) => {
-                            let streams = evt.streams();
-                            if streams.length() > 0 {
-                                streams.get(0).unchecked_into::<MediaStream>()
+                            if incoming_streams.length() > 0 {
+                                incoming_streams.get(0).unchecked_into::<MediaStream>()
                             } else {
                                 return;
                             }
                         }
                     };
 
-                    // Connect to Web Audio destination for WASAPI device pipeline registration
+                    // Route WebRTC stream through muted GainNode so Chrome/WASAPI keeps audio active without double playback
                     if let Some(ctx) = audio_ctx_for_track.as_ref() {
                         let _ = ctx.resume();
-                        if let Ok(source_node) = ctx.create_media_stream_source(&stream) {
-                            let _ = source_node.connect_with_audio_node(&ctx.destination());
+                        if let (Ok(source_node), Ok(gain_node)) =
+                            (ctx.create_media_stream_source(&stream), ctx.create_gain())
+                        {
+                            gain_node.gain().set_value(0.0);
+                            let _ = source_node.connect_with_audio_node(&gain_node);
+                            let _ = gain_node.connect_with_audio_node(&ctx.destination());
                         }
+                    }
+
+                    if let Some(user_id) = screen_audio_user {
+                        remote_screen_audio_streams_signal.update(|map| {
+                            map.insert(user_id, stream);
+                        });
+                        return;
                     }
 
                     if let Ok(audio_el) = HtmlAudioElement::new() {
@@ -358,27 +482,6 @@ impl VoiceManager {
                         }
                     }
 
-                    // Tier 4: Room-level fallback when VideoState has a race condition
-                    if matched_cam_user.is_none() && matched_screen_user.is_none() {
-                        let other_participants: Vec<gilvave_core::ids::UserId> = participants_list
-                            .iter()
-                            .filter(|p| Some(p.user_id) != my_uid)
-                            .map(|p| p.user_id)
-                            .collect();
-
-                        if other_participants.len() == 1 {
-                            let other_uid = other_participants[0];
-                            if stream_id.contains("screen")
-                                || track_id.contains("screen")
-                                || remote_video_streams_signal.with(|m| m.contains_key(&other_uid))
-                            {
-                                matched_screen_user = Some(other_uid);
-                            } else {
-                                matched_cam_user = Some(other_uid);
-                            }
-                        }
-                    }
-
                     if let Some(user_id) = matched_cam_user {
                         web_sys::console::log_1(
                             &format!("[VoiceManager] Matched camera stream for user {user_id}")
@@ -456,6 +559,8 @@ impl VoiceManager {
         let call = ActiveCall {
             channel_id,
             publisher_pc: publisher_pc.clone(),
+            publisher_negotiation: Rc::default(),
+            publisher_answer: Rc::default(),
             subscriber_pc: subscriber_pc.clone(),
             pending_pub_candidates,
             pending_sub_candidates,
@@ -471,42 +576,35 @@ impl VoiceManager {
             camera_sender: Rc::new(RefCell::new(None)),
             screen_stream: Rc::new(RefCell::new(None)),
             screen_sender: Rc::new(RefCell::new(None)),
+            screen_audio_sender: Rc::new(RefCell::new(None)),
             _on_screen_ended: Rc::new(RefCell::new(None)),
         };
 
         let cell = get_active_call_cell();
         *cell.borrow_mut() = Some(call);
 
-        voice_ctx
-            .connection_status
-            .set(VoiceConnectionStatus::Connected);
+        if let Err(err) = Self::renegotiate_publisher(channel_id, &publisher_pc).await {
+            if Self::is_current_publisher(&publisher_pc) {
+                Self::disconnect(voice_ctx, user_profile.user_id.get()).await;
+            }
+            return Err(err);
+        }
 
-        let pub_offer_promise = publisher_pc.create_offer();
-        let pub_offer_val = wasm_bindgen_futures::JsFuture::from(pub_offer_promise)
-            .await
-            .map_err(|e| format!("{e:?}"))?;
-        let pub_offer_desc: RtcSessionDescriptionInit = pub_offer_val.clone().unchecked_into();
-        let pub_offer_sdp = get_sdp_from_js(&pub_offer_val);
-
-        let set_pub_local = publisher_pc.set_local_description(&pub_offer_desc);
-        wasm_bindgen_futures::JsFuture::from(set_pub_local)
-            .await
-            .map_err(|e| format!("{e:?}"))?;
-
-        WsService::send_voice_signal(
-            channel_id,
-            VoiceSignalData::Offer {
-                session: VoiceSessionType::Publisher,
-                sdp: pub_offer_sdp,
-            },
-        )
-        .await
-        .map_err(|e| e.to_string())?;
+        if Self::is_current_publisher(&publisher_pc) {
+            voice_ctx
+                .connection_status
+                .set(VoiceConnectionStatus::Connected);
+        }
 
         Ok(())
     }
 
     pub async fn disconnect(voice_ctx: VoiceContext, user_id: Option<UserId>) {
+        CONNECT_GENERATION.with(|generation| generation.set(generation.get().wrapping_add(1)));
+        Self::disconnect_call(voice_ctx, user_id).await;
+    }
+
+    async fn disconnect_call(voice_ctx: VoiceContext, user_id: Option<UserId>) {
         if let Some(uid) = user_id {
             voice_ctx.channel_participants.update(|map| {
                 for list in map.values_mut() {
@@ -521,11 +619,12 @@ impl VoiceManager {
         };
 
         if let Some(call) = call_opt {
-            let _ = WsService::left_voice_channel(call.channel_id).await;
-
+            call.publisher_answer.borrow_mut().take();
             if let Some(vad) = call.vad {
                 vad.stop();
             }
+
+            let _ = WsService::left_voice_channel(call.channel_id).await;
 
             if let Some(ctx) = call.audio_ctx {
                 let _ = ctx.close();
@@ -541,9 +640,15 @@ impl VoiceManager {
             if let Some(scr) = call.screen_stream.borrow_mut().take() {
                 for track in scr.get_tracks().iter() {
                     let t: MediaStreamTrack = track.unchecked_into();
+                    t.set_onended(None);
                     t.stop();
                 }
             }
+            *call._on_screen_ended.borrow_mut() = None;
+
+            call.publisher_pc.set_onicecandidate(None);
+            call.subscriber_pc.set_onicecandidate(None);
+            call.subscriber_pc.set_ontrack(None);
 
             call.mic_track.stop();
             call.publisher_pc.close();
@@ -556,12 +661,19 @@ impl VoiceManager {
             }
         }
 
+        PENDING_REMOTE_VIDEO_TRACKS.with(|q| q.borrow_mut().clear());
+
         voice_ctx
             .connection_status
             .set(VoiceConnectionStatus::Disconnected);
         voice_ctx.current_channel_id.set(None);
         voice_ctx.participants.set(Vec::new());
         voice_ctx.is_speaking.set(false);
+        voice_ctx.is_camera_on.set(false);
+        voice_ctx.is_screen_sharing.set(false);
+        voice_ctx.is_focus_mode.set(false);
+        voice_ctx.pinned_user_id.set(None);
+        voice_ctx.selected_screen_user_id.set(None);
         voice_ctx.is_camera_on.set(false);
         voice_ctx.is_screen_sharing.set(false);
         voice_ctx.local_camera_stream.set(None);
@@ -571,6 +683,9 @@ impl VoiceManager {
             .set(std::collections::HashMap::new());
         voice_ctx
             .remote_screen_streams
+            .set(std::collections::HashMap::new());
+        voice_ctx
+            .remote_screen_audio_streams
             .set(std::collections::HashMap::new());
         PENDING_REMOTE_VIDEO_TRACKS.with(|cell| {
             cell.borrow_mut().clear();
@@ -648,19 +763,22 @@ impl VoiceManager {
         }
     }
 
-    pub async fn handle_signal(signal: VoiceSignalData) -> Result<(), String> {
-        let (channel_id, publisher_pc, subscriber_pc, pending_pub_ice, pending_sub_ice) = {
+    pub async fn handle_signal(
+        channel_id: ChannelId,
+        signal: VoiceSignalData,
+    ) -> Result<(), String> {
+        let (publisher_pc, subscriber_pc, pending_pub_ice, pending_sub_ice, publisher_answer) = {
             let cell = get_active_call_cell();
             let guard = cell.borrow();
-            let call = guard
-                .as_ref()
-                .ok_or_else(|| "No active call for incoming signal".to_string())?;
+            let Some(call) = guard.as_ref().filter(|call| call.channel_id == channel_id) else {
+                return Ok(());
+            };
             (
-                call.channel_id,
                 call.publisher_pc.clone(),
                 call.subscriber_pc.clone(),
                 call.pending_pub_candidates.clone(),
                 call.pending_sub_candidates.clone(),
+                call.publisher_answer.clone(),
             )
         };
 
@@ -679,9 +797,16 @@ impl VoiceManager {
                     VoiceSessionType::Subscriber => (subscriber_pc, pending_sub_ice),
                 };
                 let promise = target_pc.set_remote_description(&desc);
-                wasm_bindgen_futures::JsFuture::from(promise)
+                let result = wasm_bindgen_futures::JsFuture::from(promise)
                     .await
-                    .map_err(|e| format!("{e:?}"))?;
+                    .map(|_| ())
+                    .map_err(|e| format!("{e:?}"));
+                if session == VoiceSessionType::Publisher
+                    && let Some(reply) = publisher_answer.borrow_mut().take()
+                {
+                    let _ = reply.send(result.clone());
+                }
+                result?;
 
                 let pending = pending_ice.borrow_mut().drain(..).collect::<Vec<_>>();
                 for cand_init in pending {
@@ -692,7 +817,7 @@ impl VoiceManager {
                     .await;
                 }
             }
-            VoiceSignalData::Offer { session, sdp } => {
+            VoiceSignalData::Offer { session, sdp, .. } => {
                 web_sys::console::log_1(
                     &format!(
                         "[VoiceManager] Received VoiceSignalData::Offer for session={session:?}"
@@ -780,10 +905,7 @@ impl VoiceManager {
         transceiver: &web_sys::RtcRtpTransceiver,
         pref: gilvave_core::dto::voice::VideoCodecPreference,
     ) {
-        let target_mime = match pref.mime_type() {
-            Some(m) => m,
-            None => return,
-        };
+        let target_mime = pref.mime_type();
 
         let capabilities = match web_sys::RtcRtpReceiver::get_capabilities("video") {
             Some(c) => c,
@@ -809,31 +931,6 @@ impl VoiceManager {
         transceiver.set_codec_preferences(&final_codecs);
     }
 
-    pub async fn set_codec_preference(
-        pref: gilvave_core::dto::voice::VideoCodecPreference,
-    ) -> Result<(), String> {
-        let (channel_id, publisher_pc) = {
-            let cell = get_active_call_cell();
-            let guard = cell.borrow();
-            let call = match guard.as_ref() {
-                Some(c) => c,
-                None => return Ok(()),
-            };
-            (call.channel_id, call.publisher_pc.clone())
-        };
-
-        for trans in publisher_pc.get_transceivers().iter() {
-            let t: web_sys::RtcRtpTransceiver = trans.unchecked_into();
-            let kind = t.receiver().track().kind();
-            if kind == "video" {
-                Self::apply_codec_preference(&t, pref);
-            }
-        }
-
-        Self::renegotiate_publisher(channel_id, &publisher_pc).await?;
-        Ok(())
-    }
-
     pub fn try_match_pending_video_tracks(
         user_id: UserId,
         is_camera_on: bool,
@@ -856,7 +953,7 @@ impl VoiceManager {
                     .position(|(_, _, s_id, t_id)| {
                         s_id.contains("screen") || t_id.contains("screen")
                     })
-                    .or_else(|| if is_camera_on { None } else { Some(0) });
+                    .or(if is_camera_on { None } else { Some(0) });
 
                 if let Some(i) = idx
                     && i < list.len()
@@ -877,12 +974,16 @@ impl VoiceManager {
                     .remote_video_streams
                     .with(|m| m.contains_key(&user_id))
             {
+                let still_needs_screen = is_screen_sharing
+                    && !voice_ctx
+                        .remote_screen_streams
+                        .with(|m| m.contains_key(&user_id));
                 let idx = list
                     .iter()
                     .position(|(_, _, s_id, t_id)| {
                         s_id.contains("camera") || t_id.contains("camera")
                     })
-                    .or_else(|| Some(0));
+                    .or(if still_needs_screen { None } else { Some(0) });
 
                 if let Some(i) = idx
                     && i < list.len()
@@ -1000,8 +1101,61 @@ impl VoiceManager {
         }
     }
 
+    fn stop_media_stream_tracks(stream: &MediaStream) {
+        for track in stream.get_tracks().iter() {
+            let track: MediaStreamTrack = track.unchecked_into();
+            track.set_onended(None);
+            track.stop();
+        }
+    }
+
+    async fn acquire_display_media(include_audio: bool) -> Result<MediaStream, String> {
+        let window = web_sys::window().ok_or_else(|| "Window not found".to_string())?;
+        let nav = window.navigator();
+        let media_devices = nav.media_devices().map_err(|e| format!("{e:?}"))?;
+
+        let constraints = web_sys::DisplayMediaStreamConstraints::new();
+        constraints.set_video_bool(true);
+        constraints.set_audio_bool(include_audio);
+
+        let stream_promise = media_devices
+            .get_display_media_with_constraints(&constraints)
+            .map_err(|e| format!("Display media error: {e:?}"))?;
+
+        let stream_js = wasm_bindgen_futures::JsFuture::from(stream_promise)
+            .await
+            .map_err(|e| format!("Failed to acquire screen: {e:?}"))?;
+
+        Ok(stream_js.unchecked_into())
+    }
+
+    fn bind_screen_ended_handler(
+        track: &MediaStreamTrack,
+        stream: MediaStream,
+        on_ended_cell: &ScreenEndedClosure,
+        voice_ctx: VoiceContext,
+    ) {
+        let on_ended = Closure::<dyn Fn()>::new(move || {
+            let ended_stream = stream.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                if voice_ctx.local_screen_stream.get_clone().as_ref() == Some(&ended_stream) {
+                    let _ = VoiceManager::stop_screen_share(voice_ctx).await;
+                }
+            });
+        });
+        track.set_onended(Some(on_ended.as_ref().unchecked_ref()));
+        *on_ended_cell.borrow_mut() = Some(on_ended);
+    }
+
     async fn start_screen_share(voice_ctx: VoiceContext) -> Result<(), String> {
-        let (channel_id, publisher_pc, scr_stream_cell, scr_sender_cell, on_ended_cell) = {
+        let (
+            channel_id,
+            publisher_pc,
+            scr_stream_cell,
+            scr_sender_cell,
+            scr_audio_sender_cell,
+            on_ended_cell,
+        ) = {
             let cell = get_active_call_cell();
             let guard = cell.borrow();
             let call = guard
@@ -1012,37 +1166,31 @@ impl VoiceManager {
                 call.publisher_pc.clone(),
                 call.screen_stream.clone(),
                 call.screen_sender.clone(),
+                call.screen_audio_sender.clone(),
                 call._on_screen_ended.clone(),
             )
         };
 
-        let window = web_sys::window().ok_or_else(|| "Window not found".to_string())?;
-        let nav = window.navigator();
-        let media_devices = nav.media_devices().map_err(|e| format!("{e:?}"))?;
+        let include_audio = voice_ctx.is_screen_audio_enabled.get_untracked();
+        let stream = Self::acquire_display_media(include_audio).await?;
 
-        let stream_promise = media_devices
-            .get_display_media()
-            .map_err(|e| format!("Display media error: {e:?}"))?;
-
-        let stream_js = wasm_bindgen_futures::JsFuture::from(stream_promise)
-            .await
-            .map_err(|e| format!("Failed to acquire screen: {e:?}"))?;
-
-        let stream: MediaStream = stream_js.unchecked_into();
+        // The call can end or another picker can finish while the browser prompt is open.
+        if !ACTIVE_CALL.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .is_some_and(|call| call.publisher_pc == publisher_pc)
+        }) || scr_stream_cell.borrow().is_some()
+        {
+            Self::stop_media_stream_tracks(&stream);
+            return Ok(());
+        }
         let video_tracks = stream.get_video_tracks();
         if video_tracks.length() == 0 {
+            Self::stop_media_stream_tracks(&stream);
             return Err("No video track found in screen stream".to_string());
         }
         let track: MediaStreamTrack = video_tracks.get(0).unchecked_into();
-
-        let v_ctx = voice_ctx;
-        let on_ended = Closure::<dyn Fn()>::new(move || {
-            wasm_bindgen_futures::spawn_local(async move {
-                let _ = VoiceManager::stop_screen_share(v_ctx).await;
-            });
-        });
-        track.set_onended(Some(on_ended.as_ref().unchecked_ref()));
-        *on_ended_cell.borrow_mut() = Some(on_ended);
+        Self::bind_screen_ended_handler(&track, stream.clone(), &on_ended_cell, voice_ctx);
 
         let sender = publisher_pc.add_track_0(&track, &stream);
 
@@ -1053,22 +1201,172 @@ impl VoiceManager {
             }
         }
 
+        let audio_tracks = stream.get_audio_tracks();
+        let screen_audio_sender = if include_audio && audio_tracks.length() > 0 {
+            let audio_track: MediaStreamTrack = audio_tracks.get(0).unchecked_into();
+            Some(publisher_pc.add_track_0(&audio_track, &stream))
+        } else {
+            for t in audio_tracks.iter() {
+                let audio_track: MediaStreamTrack = t.unchecked_into();
+                stream.remove_track(&audio_track);
+                audio_track.stop();
+            }
+            if include_audio {
+                voice_ctx.is_screen_audio_enabled.set(false);
+            }
+            None
+        };
+
         *scr_stream_cell.borrow_mut() = Some(stream.clone());
         *scr_sender_cell.borrow_mut() = Some(sender);
+        *scr_audio_sender_cell.borrow_mut() = screen_audio_sender;
 
         voice_ctx.is_screen_sharing.set(true);
-        voice_ctx.local_screen_stream.set(Some(stream));
+        voice_ctx.local_screen_stream.set(Some(stream.clone()));
 
-        let is_cam = voice_ctx.is_camera_on.get();
-        let _ = WsService::update_voice_video_state(channel_id, is_cam, true).await;
+        let publish = async {
+            WsService::update_voice_video_state(channel_id, voice_ctx.is_camera_on.get(), true)
+                .await
+                .map_err(|err| err.to_string())?;
+            Self::renegotiate_publisher(channel_id, &publisher_pc).await
+        }
+        .await;
+        if publish.is_err() && voice_ctx.local_screen_stream.get_clone().as_ref() == Some(&stream) {
+            let _ = Self::stop_screen_share(voice_ctx).await;
+        }
+        publish
+    }
 
-        Self::renegotiate_publisher(channel_id, &publisher_pc).await?;
+    pub async fn set_screen_audio_enabled(
+        voice_ctx: VoiceContext,
+        enabled: bool,
+    ) -> Result<(), String> {
+        voice_ctx.is_screen_audio_enabled.set(enabled);
 
-        Ok(())
+        if !voice_ctx.is_screen_sharing.get_untracked() {
+            return Ok(());
+        }
+
+        let Some((
+            channel_id,
+            publisher_pc,
+            scr_stream_cell,
+            scr_sender_cell,
+            scr_audio_sender_cell,
+            on_ended_cell,
+        )) = ACTIVE_CALL.with(|cell| {
+            let guard = cell.borrow();
+            let call = guard.as_ref()?;
+            Some((
+                call.channel_id,
+                call.publisher_pc.clone(),
+                call.screen_stream.clone(),
+                call.screen_sender.clone(),
+                call.screen_audio_sender.clone(),
+                call._on_screen_ended.clone(),
+            ))
+        })
+        else {
+            return Ok(());
+        };
+
+        if !enabled {
+            let sender = scr_audio_sender_cell.borrow_mut().take();
+            if let Some(sender) = sender {
+                if let Some(track) = sender.track() {
+                    track.stop();
+                }
+                publisher_pc.remove_track(&sender);
+                if let Some(stream) = scr_stream_cell.borrow().as_ref() {
+                    for t in stream.get_audio_tracks().iter() {
+                        let audio_track: MediaStreamTrack = t.unchecked_into();
+                        stream.remove_track(&audio_track);
+                        audio_track.stop();
+                    }
+                }
+                Self::renegotiate_publisher(channel_id, &publisher_pc).await?;
+            }
+            return Ok(());
+        }
+
+        if scr_audio_sender_cell.borrow().is_some() {
+            return Ok(());
+        }
+
+        let new_stream = match Self::acquire_display_media(true).await {
+            Ok(stream) => stream,
+            Err(err) => {
+                voice_ctx.is_screen_audio_enabled.set(false);
+                return Err(err);
+            }
+        };
+
+        let existing_stream = scr_stream_cell.borrow().clone();
+        let Some(existing_stream) = existing_stream else {
+            Self::stop_media_stream_tracks(&new_stream);
+            return Ok(());
+        };
+        if !Self::is_current_publisher(&publisher_pc) {
+            Self::stop_media_stream_tracks(&new_stream);
+            return Ok(());
+        }
+
+        let new_audio_tracks = new_stream.get_audio_tracks();
+        if new_audio_tracks.length() == 0 {
+            Self::stop_media_stream_tracks(&new_stream);
+            voice_ctx.is_screen_audio_enabled.set(false);
+            return Ok(());
+        }
+        let new_audio_track: MediaStreamTrack = new_audio_tracks.get(0).unchecked_into();
+
+        let new_video_tracks = new_stream.get_video_tracks();
+        if new_video_tracks.length() > 0 {
+            let new_video_track: MediaStreamTrack = new_video_tracks.get(0).unchecked_into();
+            let video_sender = scr_sender_cell.borrow().clone();
+            if let Some(video_sender) = video_sender {
+                let _ = wasm_bindgen_futures::JsFuture::from(
+                    video_sender.replace_track(Some(&new_video_track)),
+                )
+                .await;
+            }
+            for old_track in existing_stream.get_video_tracks().iter() {
+                let old_video: MediaStreamTrack = old_track.unchecked_into();
+                old_video.set_onended(None);
+                existing_stream.remove_track(&old_video);
+                old_video.stop();
+            }
+            Self::bind_screen_ended_handler(
+                &new_video_track,
+                existing_stream.clone(),
+                &on_ended_cell,
+                voice_ctx,
+            );
+            existing_stream.add_track(&new_video_track);
+        }
+
+        for old_track in existing_stream.get_audio_tracks().iter() {
+            let old_audio: MediaStreamTrack = old_track.unchecked_into();
+            existing_stream.remove_track(&old_audio);
+            old_audio.stop();
+        }
+        existing_stream.add_track(&new_audio_track);
+
+        let audio_sender = publisher_pc.add_track_0(&new_audio_track, &existing_stream);
+        *scr_audio_sender_cell.borrow_mut() = Some(audio_sender);
+        voice_ctx.local_screen_stream.set(Some(existing_stream));
+
+        Self::renegotiate_publisher(channel_id, &publisher_pc).await
     }
 
     pub async fn stop_screen_share(voice_ctx: VoiceContext) -> Result<(), String> {
-        let (channel_id, publisher_pc, scr_stream_cell, scr_sender_cell, on_ended_cell) = {
+        let (
+            channel_id,
+            publisher_pc,
+            scr_stream_cell,
+            scr_sender_cell,
+            scr_audio_sender_cell,
+            on_ended_cell,
+        ) = {
             let cell = get_active_call_cell();
             let guard = cell.borrow();
             let call = guard
@@ -1079,25 +1377,19 @@ impl VoiceManager {
                 call.publisher_pc.clone(),
                 call.screen_stream.clone(),
                 call.screen_sender.clone(),
+                call.screen_audio_sender.clone(),
                 call._on_screen_ended.clone(),
             )
         };
 
-        if let Some(stream) = scr_stream_cell.borrow_mut().take() {
-            let tracks = stream.get_tracks();
-            for i in 0..tracks.length() {
-                let t: MediaStreamTrack = tracks.get(i).unchecked_into();
-                t.stop();
-            }
-        }
-        if let Some(stream) = voice_ctx.local_screen_stream.get_clone() {
-            let tracks = stream.get_tracks();
-            for i in 0..tracks.length() {
-                let t: MediaStreamTrack = tracks.get(i).unchecked_into();
-                t.stop();
-            }
-        }
+        let Some(stream) = scr_stream_cell.borrow_mut().take() else {
+            return Ok(());
+        };
+        Self::stop_media_stream_tracks(&stream);
         if let Some(sender) = scr_sender_cell.borrow_mut().take() {
+            publisher_pc.remove_track(&sender);
+        }
+        if let Some(sender) = scr_audio_sender_cell.borrow_mut().take() {
             if let Some(track) = sender.track() {
                 track.stop();
             }
@@ -1120,6 +1412,29 @@ impl VoiceManager {
         channel_id: ChannelId,
         publisher_pc: &RtcPeerConnection,
     ) -> Result<(), String> {
+        let (negotiation, publisher_answer) = ACTIVE_CALL
+            .with(|cell| {
+                let call = cell.borrow();
+                let call = call
+                    .as_ref()
+                    .filter(|call| call.publisher_pc == *publisher_pc)?;
+                Some((
+                    call.publisher_negotiation.clone(),
+                    call.publisher_answer.clone(),
+                ))
+            })
+            .ok_or_else(|| "Voice call ended".to_string())?;
+        let _guard = negotiation.lock().await;
+        if publisher_pc.signaling_state() != web_sys::RtcSignalingState::Stable {
+            return Err("Publisher is still waiting for its previous answer".to_string());
+        }
+        let screen_stream_id = ACTIVE_CALL.with(|cell| {
+            let call = cell.borrow();
+            let call = call
+                .as_ref()
+                .filter(|call| call.publisher_pc == *publisher_pc)?;
+            call.screen_stream.borrow().as_ref().map(MediaStream::id)
+        });
         let offer_promise = publisher_pc.create_offer();
         let offer_val = wasm_bindgen_futures::JsFuture::from(offer_promise)
             .await
@@ -1132,17 +1447,44 @@ impl VoiceManager {
             .await
             .map_err(|e| format!("{e:?}"))?;
 
-        WsService::send_voice_signal(
+        if !Self::is_current_publisher(publisher_pc) {
+            return Err("Voice call ended".to_string());
+        }
+        let (reply, answer) = oneshot::channel();
+        publisher_answer.replace(Some(reply));
+        let send = WsService::send_voice_signal(
             channel_id,
             VoiceSignalData::Offer {
                 session: VoiceSessionType::Publisher,
                 sdp: offer_sdp,
+                screen_stream_id,
             },
         )
-        .await
-        .map_err(|e| e.to_string())?;
+        .await;
+        let result = if let Err(err) = send {
+            Err(err.to_string())
+        } else {
+            match select(
+                answer,
+                gloo_timers::future::TimeoutFuture::new(PUBLISHER_ANSWER_TIMEOUT_MS),
+            )
+            .await
+            {
+                Either::Left((Ok(result), _)) => result,
+                Either::Left((Err(_), _)) => Err("Voice call ended".to_string()),
+                Either::Right(_) => Err("Timed out waiting for publisher answer".to_string()),
+            }
+        };
+        publisher_answer.borrow_mut().take();
+        result
+    }
 
-        Ok(())
+    fn is_current_publisher(publisher_pc: &RtcPeerConnection) -> bool {
+        ACTIVE_CALL.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .is_some_and(|call| call.publisher_pc == *publisher_pc)
+        })
     }
 }
 

@@ -5,6 +5,7 @@ use crate::{
     dto::{
         messages::MessageView,
         servers::{ChannelView, ServerSmallPart},
+        users::friends::FriendView,
     },
     error::ErrorInfo,
     ids::{ChannelId, MessageId, ServerId},
@@ -52,6 +53,9 @@ pub enum CommandArgs {
     DeleteCachedMessage {
         id: MessageId,
     },
+    ClearCachedMessages {
+        channel_id: ChannelId,
+    },
     GetCachedServers,
     SyncCachedServers {
         servers: Vec<ServerSmallPart>,
@@ -62,6 +66,10 @@ pub enum CommandArgs {
     SyncCachedChannels {
         server_id: ServerId,
         channels: Vec<ChannelView>,
+    },
+    GetCachedFriends,
+    SyncCachedFriends {
+        friends: Vec<FriendView>,
     },
     SaveCachedFile {
         file_id: String,
@@ -111,10 +119,13 @@ pub enum CommandResponse {
     SaveCachedMessage,
     UpdateCachedMessage,
     DeleteCachedMessage,
+    ClearCachedMessages,
     GetCachedServers(Vec<ServerSmallPart>),
     SyncCachedServers,
     GetCachedChannels(Vec<ChannelView>),
     SyncCachedChannels,
+    GetCachedFriends(Vec<FriendView>),
+    SyncCachedFriends,
     SaveCachedFile,
     GetCachedMedia(Option<String>),
     OpenFile,

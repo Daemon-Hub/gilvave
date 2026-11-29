@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use gilvave_core::{
     dto::{
         command::{CommandArgs, CommandResponse, CommandResult},
@@ -13,27 +15,27 @@ use time::OffsetDateTime;
 
 #[test]
 fn test_id_generation_and_versions() {
-    let user_id = UserId::default();
+    let user_id = UserId::new();
     assert_eq!(user_id.0.get_version_num(), 7);
 
-    let message_id = MessageId::default();
+    let message_id = MessageId::new();
     assert_eq!(message_id.0.get_version_num(), 7);
 
-    let server_id = ServerId::default();
+    let server_id = ServerId::new();
     assert_eq!(server_id.0.get_version_num(), 4);
 
-    let channel_id = ChannelId::default();
+    let channel_id = ChannelId::new();
     assert_eq!(channel_id.0.get_version_num(), 4);
 }
 
 #[test]
 fn test_id_serde_roundtrip() {
-    let u_id = UserId::default();
+    let u_id = UserId::new();
     let json = serde_json::to_string(&u_id).unwrap();
     let parsed: UserId = serde_json::from_str(&json).unwrap();
     assert_eq!(u_id, parsed);
 
-    let s_id = ServerId::default();
+    let s_id = ServerId::new();
     let json = serde_json::to_string(&s_id).unwrap();
     let parsed: ServerId = serde_json::from_str(&json).unwrap();
     assert_eq!(s_id, parsed);
@@ -45,7 +47,7 @@ fn test_id_serde_roundtrip() {
 
 #[test]
 fn test_error_info_and_message() {
-    let err = ErrorInfo::default("custom service error".to_string());
+    let err = ErrorInfo::service_unavailable("custom service error");
     assert_eq!(err.0, 503);
     assert_eq!(err.1, "custom service error");
 
@@ -111,18 +113,18 @@ fn test_all_command_args_variants_to_json() {
         CommandArgs::GetCloseToTray,
         CommandArgs::SetCloseToTray { enabled: true },
         CommandArgs::GetCachedMessages {
-            channel_id: ChannelId::default(),
+            channel_id: ChannelId::new(),
             limit: 50,
             before: None,
         },
         CommandArgs::SyncCachedMessages {
-            channel_id: ChannelId::default(),
+            channel_id: ChannelId::new(),
             messages: vec![],
         },
         CommandArgs::SaveCachedMessage {
             message: MessageView {
-                id: MessageId::default(),
-                channel_id: ChannelId::default(),
+                id: MessageId::new(),
+                channel_id: ChannelId::new(),
                 author_id: None,
                 author_name: "test".into(),
                 content: "hi".into(),
@@ -135,20 +137,20 @@ fn test_all_command_args_variants_to_json() {
             },
         },
         CommandArgs::UpdateCachedMessage {
-            id: MessageId::default(),
+            id: MessageId::new(),
             content: "updated".into(),
             edited: true,
         },
         CommandArgs::DeleteCachedMessage {
-            id: MessageId::default(),
+            id: MessageId::new(),
         },
         CommandArgs::GetCachedServers,
         CommandArgs::SyncCachedServers { servers: vec![] },
         CommandArgs::GetCachedChannels {
-            server_id: ServerId::default(),
+            server_id: ServerId::new(),
         },
         CommandArgs::SyncCachedChannels {
-            server_id: ServerId::default(),
+            server_id: ServerId::new(),
             channels: vec![],
         },
         CommandArgs::SaveCachedFile {
@@ -199,9 +201,9 @@ fn test_ws_server_receive_variants() {
     let msg: ServerRecieve = serde_json::from_str(join_json).unwrap();
     assert!(matches!(msg, ServerRecieve::JoinSuccess));
 
-    let m_id = MessageId::default();
-    let u_id = UserId::default();
-    let c_id = ChannelId::default();
+    let m_id = MessageId::new();
+    let u_id = UserId::new();
+    let c_id = ChannelId::new();
     let now = OffsetDateTime::now_utc();
 
     let message_view = MessageView {
@@ -234,7 +236,7 @@ fn test_ws_server_receive_variants() {
 
 #[test]
 fn test_ws_server_send_variants() {
-    let c_id = ChannelId::default();
+    let c_id = ChannelId::new();
     let now = OffsetDateTime::now_utc();
 
     let send_join = ServerSend::JoinChannel { channel_id: c_id };
@@ -262,7 +264,7 @@ fn test_ws_server_send_variants() {
     let json = serde_json::to_string(&send_hist).unwrap();
     assert!(json.contains("CHANNEL_HISTORY_BEFORE"));
 
-    let s_id = ServerId::default();
+    let s_id = ServerId::new();
     let send_online = ServerSend::ServerOnline { server_id: s_id };
     let json = serde_json::to_string(&send_online).unwrap();
     assert!(json.contains("SERVER_ONLINE"));
@@ -275,8 +277,8 @@ fn test_ws_server_send_variants() {
 
 #[test]
 fn test_ws_server_receive_online_variants() {
-    let s_id = ServerId::default();
-    let u_id = UserId::default();
+    let s_id = ServerId::new();
+    let u_id = UserId::new();
 
     // ServerOnline
     let evt = ServerRecieve::ServerOnline {
@@ -320,8 +322,8 @@ fn test_ws_server_receive_online_variants() {
 
 #[test]
 fn test_server_full_struct() {
-    let s_id = ServerId::default();
-    let owner_id = UserId::default();
+    let s_id = ServerId::new();
+    let owner_id = UserId::new();
     let now = OffsetDateTime::now_utc();
     let server = Server {
         id: s_id,

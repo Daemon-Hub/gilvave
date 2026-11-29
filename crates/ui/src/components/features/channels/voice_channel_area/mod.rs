@@ -9,8 +9,10 @@ pub(crate) use room_dock::ConnectedRoom;
 pub(crate) use welcome_card::PreConnectCard;
 
 use crate::components::common::{
-    ChannelContext, ServerContext, UserProfileContext, VoiceConnectionStatus, VoiceContext, classes,
+    ChannelContext, ServerContext, UiModalContext, UserProfileContext, VoiceConnectionStatus,
+    VoiceContext, classes,
 };
+use crate::components::ui::context_menu::show_toast;
 use crate::voice::VoiceManager;
 use sycamore::prelude::*;
 
@@ -20,6 +22,7 @@ pub fn VoiceChannelArea() -> View {
     let server_context = use_context::<ServerContext>();
     let user_profile = use_context::<UserProfileContext>();
     let voice_context = use_context::<VoiceContext>();
+    let modal_context = use_context::<UiModalContext>();
 
     let is_connected = create_signal(false);
 
@@ -55,6 +58,11 @@ pub fn VoiceChannelArea() -> View {
             wasm_bindgen_futures::spawn_local(async move {
                 if let Err(e) = VoiceManager::connect(ch.id, voice_context, user_profile).await {
                     web_sys::console::error_1(&format!("[VOICE] Connect error: {e}").into());
+                    show_toast(
+                        &modal_context,
+                        true,
+                        "Не удалось подключиться к голосовому каналу.".into(),
+                    );
                 }
             });
         }
@@ -96,6 +104,11 @@ pub fn VoiceChannelArea() -> View {
         wasm_bindgen_futures::spawn_local(async move {
             if let Err(e) = VoiceManager::toggle_screen_share(voice_context).await {
                 web_sys::console::error_1(&format!("[VOICE] Screen share error: {e}").into());
+                show_toast(
+                    &modal_context,
+                    true,
+                    "Не удалось изменить состояние демонстрации экрана.".into(),
+                );
             }
         });
     };

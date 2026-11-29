@@ -39,26 +39,44 @@ async fn read_file_blob_as_data_url(blob: &web_sys::Blob) -> Result<String, Stri
     let fr = web_sys::FileReader::new().map_err(|e| format!("{e:?}"))?;
     let fr_clone = fr.clone();
     let (tx, rx) = futures_channel::oneshot::channel::<Result<String, String>>();
-    let mut tx_opt = Some(tx);
+    let tx_cell = std::rc::Rc::new(std::cell::RefCell::new(Some(tx)));
+    let tx_load = tx_cell.clone();
+    let tx_err = tx_cell;
 
     let onload = wasm_bindgen::closure::Closure::once(move || {
-        if let Ok(res) = fr_clone.result() {
-            if let Some(s) = res.as_string() {
-                if let Some(tx) = tx_opt.take() {
-                    let _ = tx.send(Ok(s));
-                }
-                return;
+        if let Ok(res) = fr_clone.result()
+            && let Some(s) = res.as_string()
+        {
+            if let Some(tx) = tx_load.borrow_mut().take() {
+                let _ = tx.send(Ok(s));
             }
+            return;
         }
-        if let Some(tx) = tx_opt.take() {
+        if let Some(tx) = tx_load.borrow_mut().take() {
             let _ = tx.send(Err("Failed to read file as string".to_string()));
         }
     });
 
-    fr.set_onload(Some(onload.as_ref().unchecked_ref()));
-    fr.read_as_data_url(blob).map_err(|e| format!("{e:?}"))?;
+    let onerror = wasm_bindgen::closure::Closure::once(move || {
+        if let Some(tx) = tx_err.borrow_mut().take() {
+            let _ = tx.send(Err("FileReader failed to read blob".to_string()));
+        }
+    });
 
-    rx.await.map_err(|e| format!("{e:?}"))?
+    fr.set_onload(Some(onload.as_ref().unchecked_ref()));
+    fr.set_onerror(Some(onerror.as_ref().unchecked_ref()));
+    if let Err(e) = fr.read_as_data_url(blob) {
+        fr.set_onload(None);
+        fr.set_onerror(None);
+        return Err(format!("{e:?}"));
+    }
+
+    let res = rx.await.map_err(|e| format!("{e:?}"));
+    fr.set_onload(None);
+    fr.set_onerror(None);
+    drop(onload);
+    drop(onerror);
+    res?
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -74,20 +92,33 @@ async fn optimize_image_with_canvas(file: &web_sys::File) -> Result<String, Stri
     let object_url_clone = object_url.clone();
 
     let (tx, rx) = futures_channel::oneshot::channel::<Result<(), String>>();
-    let mut tx_opt = Some(tx);
+    let tx_cell = std::rc::Rc::new(std::cell::RefCell::new(Some(tx)));
+    let tx_load = tx_cell.clone();
+    let tx_err = tx_cell;
 
     let onload = wasm_bindgen::closure::Closure::once(move || {
-        if let Some(tx) = tx_opt.take() {
+        if let Some(tx) = tx_load.borrow_mut().take() {
             let _ = tx.send(Ok(()));
         }
     });
 
+    let onerror = wasm_bindgen::closure::Closure::once(move || {
+        if let Some(tx) = tx_err.borrow_mut().take() {
+            let _ = tx.send(Err("Failed to load image for optimization".to_string()));
+        }
+    });
+
     img.set_onload(Some(onload.as_ref().unchecked_ref()));
+    img.set_onerror(Some(onerror.as_ref().unchecked_ref()));
     img.set_src(&object_url);
 
-    let load_res = rx.await.map_err(|e| format!("{e:?}"))?;
+    let rx_res = rx.await.map_err(|e| format!("{e:?}"));
+    img.set_onload(None);
+    img.set_onerror(None);
+    drop(onload);
+    drop(onerror);
     let _ = web_sys::Url::revoke_object_url(&object_url_clone);
-    load_res?;
+    rx_res??;
 
     let orig_w = img_clone.natural_width();
     let orig_h = img_clone.natural_height();
@@ -172,7 +203,7 @@ impl PendingAttachment {
         let is_video = mime.starts_with("video/");
         let is_previewable = is_image || is_video;
         let preview_url = web_sys::Url::create_object_url_with_blob(&file).ok();
-        let id = gilvave_core::ids::FileId::default().to_string();
+        let id = gilvave_core::ids::FileId::new().to_string();
 
         Self {
             id,
@@ -197,7 +228,7 @@ impl PendingAttachment {
         let preview_url = Some(url.clone());
         let id = file_id
             .map(|f| f.to_string())
-            .unwrap_or_else(|| gilvave_core::ids::FileId::default().to_string());
+            .unwrap_or_else(|| gilvave_core::ids::FileId::new().to_string());
 
         Self {
             id,
@@ -481,18 +512,18 @@ pub fn extract_attachments_from_markdown(content: &str) -> (String, Vec<PendingA
 #[allow(unused_variables, dead_code)]
 pub fn mark_file_cached(file_id: &str) {
     #[cfg(target_arch = "wasm32")]
-    if let Some(window) = web_sys::window() {
-        if let Ok(Some(storage)) = window.local_storage() {
-            let mut set: std::collections::HashSet<String> = storage
-                .get_item("gilvave_cached_files_v1")
-                .ok()
-                .flatten()
-                .and_then(|json| serde_json::from_str(&json).ok())
-                .unwrap_or_default();
-            set.insert(file_id.to_string());
-            if let Ok(serialized) = serde_json::to_string(&set) {
-                let _ = storage.set_item("gilvave_cached_files_v1", &serialized);
-            }
+    if let Some(window) = web_sys::window()
+        && let Ok(Some(storage)) = window.local_storage()
+    {
+        let mut set: std::collections::HashSet<String> = storage
+            .get_item("gilvave_cached_files_v1")
+            .ok()
+            .flatten()
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default();
+        set.insert(file_id.to_string());
+        if let Ok(serialized) = serde_json::to_string(&set) {
+            let _ = storage.set_item("gilvave_cached_files_v1", &serialized);
         }
     }
 }
@@ -501,14 +532,12 @@ pub fn mark_file_cached(file_id: &str) {
 #[allow(unused_variables)]
 pub fn is_file_cached(file_id: &str) -> bool {
     #[cfg(target_arch = "wasm32")]
-    if let Some(window) = web_sys::window() {
-        if let Ok(Some(storage)) = window.local_storage() {
-            if let Some(json) = storage.get_item("gilvave_cached_files_v1").ok().flatten() {
-                if let Ok(set) = serde_json::from_str::<std::collections::HashSet<String>>(&json) {
-                    return set.contains(file_id);
-                }
-            }
-        }
+    if let Some(window) = web_sys::window()
+        && let Ok(Some(storage)) = window.local_storage()
+        && let Some(json) = storage.get_item("gilvave_cached_files_v1").ok().flatten()
+        && let Ok(set) = serde_json::from_str::<std::collections::HashSet<String>>(&json)
+    {
+        return set.contains(file_id);
     }
     false
 }
@@ -624,18 +653,17 @@ pub async fn open_file_card_async(file_id: &str, filename: &str, url: &str) {
     let Some(window) = web_sys::window() else {
         return;
     };
-    let target_url =
-        if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("blob:") {
-            url.to_string()
-        } else if !file_id.is_empty() {
-            format!(
-                "{}/files/{}",
-                gilvave_core::settings::BASE_HTTP_URL,
-                file_id
-            )
-        } else {
-            return;
-        };
+    let target_url = if !url.is_empty() && gilvave_core::files::is_safe_url(url, true) {
+        url.to_string()
+    } else if !file_id.is_empty() {
+        format!(
+            "{}/files/{}",
+            gilvave_core::settings::BASE_HTTP_URL,
+            file_id
+        )
+    } else {
+        return;
+    };
     let _ = window.open_with_url_and_target(&target_url, "_blank");
 }
 
@@ -649,7 +677,9 @@ pub async fn save_file_to_downloads_async(
     use wasm_bindgen::JsCast;
 
     if crate::utils::is_tauri() {
-        let download_url = if url.starts_with("http://") || url.starts_with("https://") {
+        let download_url = if (url.starts_with("http://") || url.starts_with("https://"))
+            && gilvave_core::files::is_safe_url(url, false)
+        {
             Some(url.to_string())
         } else if !file_id.is_empty() {
             Some(format!(
@@ -680,10 +710,7 @@ pub async fn save_file_to_downloads_async(
     } else {
         let window = web_sys::window().ok_or_else(|| "No window".to_string())?;
         let document = window.document().ok_or_else(|| "No document".to_string())?;
-        let dl_url = if url.starts_with("http://")
-            || url.starts_with("https://")
-            || url.starts_with("blob:")
-        {
+        let dl_url = if !url.is_empty() && gilvave_core::files::is_safe_url(url, true) {
             url.to_string()
         } else if !file_id.is_empty() {
             format!(
@@ -692,7 +719,7 @@ pub async fn save_file_to_downloads_async(
                 file_id
             )
         } else {
-            return Err("Empty URL".to_string());
+            return Err("Unsafe or empty URL".to_string());
         };
 
         let a = document.create_element("a").map_err(|e| format!("{e:?}"))?;

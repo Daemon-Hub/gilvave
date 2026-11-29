@@ -54,23 +54,23 @@ pub fn format_date_divider(date: time::Date) -> String {
 /// Получение последней сохраненной отметки прочитанного сообщения (ID сообщения и timestamp)
 pub fn get_channel_last_read(channel_id: ChannelId) -> Option<(Option<MessageId>, Option<i64>)> {
     #[cfg(target_arch = "wasm32")]
-    if let Some(window) = web_sys::window() {
-        if let Ok(Some(storage)) = window.local_storage() {
-            let id_key = format!("gilvave_last_read_id_{channel_id}");
-            let ts_key = format!("gilvave_last_read_ts_{channel_id}");
-            let msg_id = storage
-                .get_item(&id_key)
-                .ok()
-                .flatten()
-                .and_then(|s| MessageId::try_from(s.as_str()).ok());
-            let ts = storage
-                .get_item(&ts_key)
-                .ok()
-                .flatten()
-                .and_then(|s| s.parse::<i64>().ok());
-            if msg_id.is_some() || ts.is_some() {
-                return Some((msg_id, ts));
-            }
+    if let Some(window) = web_sys::window()
+        && let Ok(Some(storage)) = window.local_storage()
+    {
+        let id_key = format!("gilvave_last_read_id_{channel_id}");
+        let ts_key = format!("gilvave_last_read_ts_{channel_id}");
+        let msg_id = storage
+            .get_item(&id_key)
+            .ok()
+            .flatten()
+            .and_then(|s| MessageId::try_from(s.as_str()).ok());
+        let ts = storage
+            .get_item(&ts_key)
+            .ok()
+            .flatten()
+            .and_then(|s| s.parse::<i64>().ok());
+        if msg_id.is_some() || ts.is_some() {
+            return Some((msg_id, ts));
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -81,13 +81,13 @@ pub fn get_channel_last_read(channel_id: ChannelId) -> Option<(Option<MessageId>
 /// Сохранение отметки последнего прочитанного сообщения
 pub fn save_channel_last_read(channel_id: ChannelId, message_id: MessageId, ts: i64) {
     #[cfg(target_arch = "wasm32")]
-    if let Some(window) = web_sys::window() {
-        if let Ok(Some(storage)) = window.local_storage() {
-            let id_key = format!("gilvave_last_read_id_{channel_id}");
-            let ts_key = format!("gilvave_last_read_ts_{channel_id}");
-            let _ = storage.set_item(&id_key, &message_id.to_string());
-            let _ = storage.set_item(&ts_key, &ts.to_string());
-        }
+    if let Some(window) = web_sys::window()
+        && let Ok(Some(storage)) = window.local_storage()
+    {
+        let id_key = format!("gilvave_last_read_id_{channel_id}");
+        let ts_key = format!("gilvave_last_read_ts_{channel_id}");
+        let _ = storage.set_item(&id_key, &message_id.to_string());
+        let _ = storage.set_item(&ts_key, &ts.to_string());
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -103,20 +103,20 @@ pub fn save_channel_scroll_state(
     offset: i32,
 ) {
     #[cfg(target_arch = "wasm32")]
-    if let Some(window) = web_sys::window() {
-        if let Ok(Some(storage)) = window.local_storage() {
-            let at_bottom_key = format!("gilvave_scroll_at_bottom_{channel_id}");
-            let anchor_id_key = format!("gilvave_scroll_anchor_id_{channel_id}");
-            let anchor_offset_key = format!("gilvave_scroll_anchor_offset_{channel_id}");
+    if let Some(window) = web_sys::window()
+        && let Ok(Some(storage)) = window.local_storage()
+    {
+        let at_bottom_key = format!("gilvave_scroll_at_bottom_{channel_id}");
+        let anchor_id_key = format!("gilvave_scroll_anchor_id_{channel_id}");
+        let anchor_offset_key = format!("gilvave_scroll_anchor_offset_{channel_id}");
 
-            let _ = storage.set_item(&at_bottom_key, if is_bottom { "true" } else { "false" });
-            if let Some(a_id) = anchor_id {
-                let _ = storage.set_item(&anchor_id_key, &a_id.to_string());
-                let _ = storage.set_item(&anchor_offset_key, &offset.to_string());
-            } else if is_bottom {
-                let _ = storage.remove_item(&anchor_id_key);
-                let _ = storage.remove_item(&anchor_offset_key);
-            }
+        let _ = storage.set_item(&at_bottom_key, if is_bottom { "true" } else { "false" });
+        if let Some(a_id) = anchor_id {
+            let _ = storage.set_item(&anchor_id_key, &a_id.to_string());
+            let _ = storage.set_item(&anchor_offset_key, &offset.to_string());
+        } else if is_bottom {
+            let _ = storage.remove_item(&anchor_id_key);
+            let _ = storage.remove_item(&anchor_offset_key);
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -128,34 +128,34 @@ pub fn save_channel_scroll_state(
 /// Получение состояния скролла канала: (находился_ли_внизу, id_якорного_сообщения, смещение_в_пикселях)
 pub fn get_channel_scroll_state(channel_id: ChannelId) -> (bool, Option<MessageId>, i32) {
     #[cfg(target_arch = "wasm32")]
-    if let Some(window) = web_sys::window() {
-        if let Ok(Some(storage)) = window.local_storage() {
-            let at_bottom_key = format!("gilvave_scroll_at_bottom_{channel_id}");
-            let anchor_id_key = format!("gilvave_scroll_anchor_id_{channel_id}");
-            let anchor_offset_key = format!("gilvave_scroll_anchor_offset_{channel_id}");
+    if let Some(window) = web_sys::window()
+        && let Ok(Some(storage)) = window.local_storage()
+    {
+        let at_bottom_key = format!("gilvave_scroll_at_bottom_{channel_id}");
+        let anchor_id_key = format!("gilvave_scroll_anchor_id_{channel_id}");
+        let anchor_offset_key = format!("gilvave_scroll_anchor_offset_{channel_id}");
 
-            let is_bottom = storage
-                .get_item(&at_bottom_key)
-                .ok()
-                .flatten()
-                .map(|s| s != "false")
-                .unwrap_or(true);
+        let is_bottom = storage
+            .get_item(&at_bottom_key)
+            .ok()
+            .flatten()
+            .map(|s| s != "false")
+            .unwrap_or(true);
 
-            let anchor_id = storage
-                .get_item(&anchor_id_key)
-                .ok()
-                .flatten()
-                .and_then(|s| MessageId::try_from(s.as_str()).ok());
+        let anchor_id = storage
+            .get_item(&anchor_id_key)
+            .ok()
+            .flatten()
+            .and_then(|s| MessageId::try_from(s.as_str()).ok());
 
-            let offset = storage
-                .get_item(&anchor_offset_key)
-                .ok()
-                .flatten()
-                .and_then(|s| s.parse::<i32>().ok())
-                .unwrap_or(0);
+        let offset = storage
+            .get_item(&anchor_offset_key)
+            .ok()
+            .flatten()
+            .and_then(|s| s.parse::<i32>().ok())
+            .unwrap_or(0);
 
-            return (is_bottom, anchor_id, offset);
-        }
+        return (is_bottom, anchor_id, offset);
     }
     #[cfg(not(target_arch = "wasm32"))]
     let _ = channel_id;
@@ -182,13 +182,12 @@ pub fn find_top_visible_message(container: &web_sys::HtmlElement) -> (Option<Mes
         };
         let el_rect = el.get_bounding_client_rect();
 
-        if el_rect.bottom() > threshold {
-            if let Some(id_str) = el.get_attribute("data-message-id") {
-                if let Ok(m_id) = MessageId::try_from(id_str.as_str()) {
-                    let offset = (c_rect.top() - el_rect.top()).max(0.0) as i32;
-                    return (Some(m_id), offset);
-                }
-            }
+        if el_rect.bottom() > threshold
+            && let Some(id_str) = el.get_attribute("data-message-id")
+            && let Ok(m_id) = MessageId::try_from(id_str.as_str())
+        {
+            let offset = (c_rect.top() - el_rect.top()).max(0.0) as i32;
+            return (Some(m_id), offset);
         }
     }
     (None, 0)
@@ -353,15 +352,15 @@ pub fn execute_initial_scroll_restoration(
             let applied2 = apply_channel_scroll_anchor(&c1, &a1);
 
             // Дополнительная проверка на втором кадре при динамической загрузке вложений/карточек
-            if !applied2 || matches!(a1, ChannelScrollAnchor::Bottom) {
-                if let Some(w) = web_sys::window() {
-                    let c2 = c1.clone();
-                    let a2 = a1.clone();
-                    let cb2 = wasm_bindgen::closure::Closure::once_into_js(move || {
-                        apply_channel_scroll_anchor(&c2, &a2);
-                    });
-                    let _ = w.request_animation_frame(cb2.as_ref().unchecked_ref());
-                }
+            if (!applied2 || matches!(a1, ChannelScrollAnchor::Bottom))
+                && let Some(w) = web_sys::window()
+            {
+                let c2 = c1.clone();
+                let a2 = a1.clone();
+                let cb2 = wasm_bindgen::closure::Closure::once_into_js(move || {
+                    apply_channel_scroll_anchor(&c2, &a2);
+                });
+                let _ = w.request_animation_frame(cb2.as_ref().unchecked_ref());
             }
         });
         let _ = window.request_animation_frame(cb.as_ref().unchecked_ref());
@@ -384,13 +383,14 @@ pub fn scroll_to_bottom(container: &web_sys::HtmlElement) {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
     fn mock_message(id: MessageId, ts: i64) -> MessageView {
         MessageView {
             id,
-            channel_id: ChannelId::default(),
+            channel_id: ChannelId::nil(),
             author_id: None,
             author_name: "test_user".to_string(),
             content: "hello".to_string(),
@@ -405,8 +405,8 @@ mod tests {
 
     #[test]
     fn test_scenario_1_user_at_bottom_no_unreads_stays_at_bottom() {
-        let m1 = mock_message(MessageId::default(), 100);
-        let m2 = mock_message(MessageId::default(), 200);
+        let m1 = mock_message(MessageId::new(), 100);
+        let m2 = mock_message(MessageId::new(), 200);
         let msgs = vec![m1.clone(), m2.clone()];
 
         // Saved read watermark = m2 (latest message)
@@ -421,9 +421,9 @@ mod tests {
 
     #[test]
     fn test_scenario_2_user_at_bottom_new_messages_arrived_anchors_to_unread() {
-        let m1 = mock_message(MessageId::default(), 100);
-        let m2 = mock_message(MessageId::default(), 200);
-        let m3 = mock_message(MessageId::default(), 300);
+        let m1 = mock_message(MessageId::new(), 100);
+        let m2 = mock_message(MessageId::new(), 200);
+        let m3 = mock_message(MessageId::new(), 300);
         let msgs = vec![m1.clone(), m2.clone(), m3.clone()];
 
         // Saved read watermark = m1 (user read up to m1)
@@ -438,9 +438,9 @@ mod tests {
 
     #[test]
     fn test_scenario_3_user_scrolled_up_returns_to_exact_message() {
-        let m1 = mock_message(MessageId::default(), 100);
-        let m2 = mock_message(MessageId::default(), 200);
-        let m3 = mock_message(MessageId::default(), 300);
+        let m1 = mock_message(MessageId::new(), 100);
+        let m2 = mock_message(MessageId::new(), 200);
+        let m3 = mock_message(MessageId::new(), 300);
         let msgs = vec![m1.clone(), m2.clone(), m3.clone()];
 
         // User scrolled up to m1 with 25px offset

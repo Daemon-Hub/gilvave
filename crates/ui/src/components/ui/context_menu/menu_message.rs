@@ -62,25 +62,28 @@ pub(crate) fn build_message_menu(
         })
     });
 
-    let target_msg_fallback = MessageView {
-        id: parsed_msg_id.unwrap_or_default(),
-        channel_id: parsed_channel_id.unwrap_or_default(),
-        author_id: parsed_author_id,
-        author_name: author_name.clone(),
-        content: msg_content.clone(),
-        edited: false,
-        reply_to_id: None,
-        forwarded_from: None,
-        created_at: time::OffsetDateTime::now_utc(),
-        is_pending: false,
-        is_failed: false,
-    };
+    let target_msg = found_message.or_else(|| {
+        parsed_msg_id
+            .zip(parsed_channel_id)
+            .map(|(id, channel_id)| MessageView {
+                id,
+                channel_id,
+                author_id: parsed_author_id,
+                author_name: author_name.clone(),
+                content: msg_content.clone(),
+                edited: false,
+                reply_to_id: None,
+                forwarded_from: None,
+                created_at: time::OffsetDateTime::now_utc(),
+                is_pending: false,
+                is_failed: false,
+            })
+    });
 
     // 1) Ответить (Reply)
-    if let Some(m_ctx) = modal_ctx {
+    if let (Some(m_ctx), Some(target_msg)) = (modal_ctx, target_msg.clone()) {
         let replying_sig = m_ctx.replying_to;
         let editing_sig = m_ctx.editing_message;
-        let target_msg = found_message.clone().unwrap_or(target_msg_fallback.clone());
         items.push(ContextMenuItem {
             label: "Ответить".to_string(),
             icon: "reply",
@@ -91,27 +94,25 @@ pub(crate) fn build_message_menu(
                 editing_sig.set(None);
                 replying_sig.set(Some(target_msg.clone()));
                 #[cfg(target_arch = "wasm32")]
-                if let Some(window) = web_sys::window() {
-                    if let Some(doc) = window.document() {
-                        if let Ok(Some(editor)) = doc.query_selector(".chat-input") {
-                            if let Ok(html_el) = editor.dyn_into::<web_sys::HtmlElement>() {
-                                crate::components::common::focus_editor_at_end(&html_el);
-                            }
-                        }
-                    }
+                if let Some(window) = web_sys::window()
+                    && let Some(doc) = window.document()
+                    && let Ok(Some(editor)) = doc.query_selector(".chat-input")
+                    && let Ok(html_el) = editor.dyn_into::<web_sys::HtmlElement>()
+                {
+                    crate::components::common::focus_editor_at_end(&html_el);
                 }
             }),
         });
     }
 
     // 2) Изменить (Edit) - only if author
-    if is_author && let Some(m_ctx) = modal_ctx {
+    if is_author && let (Some(m_ctx), Some(target_msg)) = (modal_ctx, target_msg.clone()) {
         let editing_sig = m_ctx.editing_message;
         let replying_sig = m_ctx.replying_to;
         let draft_sig = m_ctx.draft_message;
         let pending_att_sig = m_ctx.pending_attachments;
+        let pending_del_sig = m_ctx.pending_deleted_file_ids;
         let edit_content = msg_content.clone();
-        let target_msg = found_message.clone().unwrap_or(target_msg_fallback.clone());
         items.push(ContextMenuItem {
             label: "Изменить".to_string(),
             icon: "edit",
@@ -120,6 +121,7 @@ pub(crate) fn build_message_menu(
             separator_above: false,
             on_click: Rc::new(move || {
                 replying_sig.set(None);
+                pending_del_sig.set(Vec::new());
                 editing_sig.set(Some(target_msg.clone()));
 
                 let (clean_text, parsed_attachments) =
@@ -131,33 +133,27 @@ pub(crate) fn build_message_menu(
                 pending_att_sig.set(parsed_attachments);
 
                 #[cfg(target_arch = "wasm32")]
-                if let Some(window) = web_sys::window() {
-                    if let Some(doc) = window.document() {
-                        if let Ok(Some(editor)) = doc.query_selector(".chat-input") {
-                            if let Ok(html_el) = editor.dyn_into::<web_sys::HtmlElement>() {
-                                crate::components::common::sync_editor_content(
-                                    &html_el,
-                                    &clean_text,
-                                );
-                                if clean_text.is_empty() {
-                                    let _ = html_el.set_attribute("data-empty", "true");
-                                } else {
-                                    let _ = html_el.remove_attribute("data-empty");
-                                }
-                                crate::components::common::focus_editor_at_end(&html_el);
-                            }
-                        }
+                if let Some(window) = web_sys::window()
+                    && let Some(doc) = window.document()
+                    && let Ok(Some(editor)) = doc.query_selector(".chat-input")
+                    && let Ok(html_el) = editor.dyn_into::<web_sys::HtmlElement>()
+                {
+                    crate::components::common::sync_editor_content(&html_el, &clean_text);
+                    if clean_text.is_empty() {
+                        let _ = html_el.set_attribute("data-empty", "true");
+                    } else {
+                        let _ = html_el.remove_attribute("data-empty");
                     }
+                    crate::components::common::focus_editor_at_end(&html_el);
                 }
             }),
         });
     }
 
     // 3) Переслать (Forward)
-    if let Some(m_ctx) = modal_ctx {
+    if let (Some(m_ctx), Some(target_msg)) = (modal_ctx, target_msg) {
         let fwd_msg_sig = m_ctx.forwarding_message;
         let fwd_open_sig = m_ctx.is_forward_modal_open;
-        let target_msg = found_message.clone().unwrap_or(target_msg_fallback.clone());
         items.push(ContextMenuItem {
             label: "Переслать".to_string(),
             icon: "forward",
@@ -197,7 +193,7 @@ pub(crate) fn build_message_menu(
                 on_click: Rc::new(move || {
                     #[cfg(target_arch = "wasm32")]
                     {
-                        let m_ctx = m_ctx_clone.clone();
+                        let m_ctx = m_ctx_clone;
                         let target_display = if !a_name_clone.is_empty() {
                             format!("@{a_name_clone}")
                         } else {
@@ -297,7 +293,7 @@ pub(crate) fn build_message_menu(
             on_click: Rc::new(move || {
                 #[cfg(target_arch = "wasm32")]
                 {
-                    let m_ctx = m_ctx_opt.clone();
+                    let m_ctx = m_ctx_opt;
                     let fid = f_id.clone();
                     let fname = f_name.clone();
                     let furl = f_url.clone();

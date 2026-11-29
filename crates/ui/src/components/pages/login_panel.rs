@@ -1,12 +1,9 @@
-use sycamore::web::{console_error, events::SubmitEvent};
+use sycamore::web::events::SubmitEvent;
 use sycamore::{futures::spawn_local_scoped, prelude::*};
 
 use crate::components::{
     common::{ActiveScreen, ScreenWrapper, classes},
-    features::auth::social_buttons::SocialButtons,
-    ui::{
-        divider::Divider, input_group::InputGroup, spinner::Spinner, submit_button::SubmitButton,
-    },
+    ui::{input_group::InputGroup, spinner::Spinner, submit_button::SubmitButton},
 };
 use crate::http::api::Api;
 use crate::utils::invoke_command;
@@ -26,10 +23,12 @@ pub fn LoginPanel(props: LoginFormProps) -> View {
     let password = create_signal(String::new());
     let email_error = create_signal(false);
     let password_error = create_signal(false);
+    let server_error = create_signal(None::<String>);
     let loading = create_signal(false);
 
     let on_submit = move |event: SubmitEvent| {
         event.prevent_default();
+        server_error.set(None);
 
         let mut is_valid = true;
 
@@ -48,12 +47,7 @@ pub fn LoginPanel(props: LoginFormProps) -> View {
         }
 
         if is_valid {
-            email.with(|e| {
-                password.with(|p| {
-                    console_log!("Вход: email={e}, password={p}");
-                });
-            });
-
+            let screen_wrapper = use_context::<ScreenWrapper>();
             spawn_local_scoped(async move {
                 loading.set(true);
                 let device_info = match invoke_command(CommandArgs::GetDeviceInfo.to_json()).await {
@@ -61,28 +55,28 @@ pub fn LoginPanel(props: LoginFormProps) -> View {
                     _ => gilvave_core::settings::collect_device_info().to_json(),
                 };
                 let res = Api::login(LoginRequest {
-                    email: email.get_clone(),
+                    email: email.get_clone().trim().to_string(),
                     password: password.get_clone(),
                     device_info,
                 })
                 .await;
                 loading.set(false);
                 match res {
-                    Ok(_) => {
-                        console_log!("Login Success");
-                        use_context::<ScreenWrapper>().set(ActiveScreen::Home);
+                    Ok(()) => {
+                        password.set(String::new());
+                        server_error.set(None);
+                        screen_wrapper.set(ActiveScreen::Home);
                     }
                     Err(err) => {
-                        console_error!("{err:#?}")
+                        let msg = if err.message().trim().is_empty() {
+                            format!("Ошибка входа ({})", err.code())
+                        } else {
+                            err.message().to_string()
+                        };
+                        server_error.set(Some(msg));
                     }
                 }
             });
-        } else {
-            console_log!(
-                "error: email={}, password={}",
-                email_error.get(),
-                password_error.get()
-            );
         }
     };
 
@@ -95,6 +89,15 @@ pub fn LoginPanel(props: LoginFormProps) -> View {
         ) {
             h2 { "Добро пожаловать!" }
             p(class="auth-subtitle") { "Войдите в свой аккаунт Gilvave" }
+
+            (if let Some(err) = server_error.get_clone() {
+                view! {
+                    div(class="auth-error-banner", role="alert") { (err) }
+                }
+            } else {
+                view! {}
+            })
+
             form(on:submit=on_submit) {
                 InputGroup(
                     r#type="text",
@@ -114,13 +117,7 @@ pub fn LoginPanel(props: LoginFormProps) -> View {
                     error_message="Введите пароль",
                 )
 
-                a(href="#", class="forgot-link") { "Забыли пароль?" }
-
                 SubmitButton() { "Войти" }
-
-                Divider() { "или войдите через" }
-
-                SocialButtons()
             }
             (if loading.get() {
                 view! { Spinner(label="Вход в аккаунт...") }

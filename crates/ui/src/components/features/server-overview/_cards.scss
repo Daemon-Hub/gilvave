@@ -126,22 +126,22 @@
 
         // Vibrant gradient variations for servers without custom icons
         &.overview-grad-0 {
-            background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
+            background: $gradient-overview-0;
         }
         &.overview-grad-1 {
-            background: linear-gradient(135deg, #0284c7 0%, #06b6d4 100%);
+            background: $gradient-overview-1;
         }
         &.overview-grad-2 {
-            background: linear-gradient(135deg, #ec4899 0%, #f43f5e 100%);
+            background: $gradient-overview-2;
         }
         &.overview-grad-3 {
-            background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+            background: $gradient-overview-3;
         }
         &.overview-grad-4 {
-            background: linear-gradient(135deg, #f59e0b 0%, #ea580c 100%);
+            background: $gradient-overview-4;
         }
         &.overview-grad-5 {
-            background: linear-gradient(135deg, #8b5cf6 0%, #d946ef 100%);
+            background: $gradient-overview-5;
         }
     }
 
@@ -168,7 +168,7 @@
             background: $color-white-alpha-03;
             border: 2px dashed $color-border;
             color: $color-text-dim;
-            outline: none !important;
+            @include focus-visible-ring;
             transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1),
                         border-color 0.18s ease,
                         color 0.18s ease,
@@ -186,7 +186,6 @@
             background: transparent !important;
             border: none !important;
             box-shadow: none !important;
-            outline: none !important;
 
             .add-box {
                 transform: translateY(-5px) scale(1.06);
@@ -194,7 +193,6 @@
                 color: $color-primary;
                 background: $color-primary-alpha-14;
                 box-shadow: 0 10px 24px $color-black-alpha-50, 0 0 14px $color-primary-alpha-30;
-                outline: none !important;
             }
 
             .server-overview-name {

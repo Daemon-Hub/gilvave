@@ -9,6 +9,7 @@ use crate::gateway::service::WsService;
 
 pub struct VadController {
     is_active: Arc<AtomicBool>,
+    suppress_trailing_ws: Arc<AtomicBool>,
     audio_ctx: AudioContext,
 }
 
@@ -33,7 +34,9 @@ impl VadController {
             .map_err(|e| format!("{e:?}"))?;
 
         let is_active = Arc::new(AtomicBool::new(true));
+        let suppress_trailing_ws = Arc::new(AtomicBool::new(false));
         let active_flag = is_active.clone();
+        let suppress_flag = suppress_trailing_ws.clone();
 
         wasm_bindgen_futures::spawn_local(async move {
             vad_loop(
@@ -42,17 +45,20 @@ impl VadController {
                 is_speaking_signal,
                 is_muted_signal,
                 active_flag,
+                suppress_flag,
             )
             .await;
         });
 
         Ok(Self {
             is_active,
+            suppress_trailing_ws,
             audio_ctx,
         })
     }
 
     pub fn stop(&self) {
+        self.suppress_trailing_ws.store(true, Ordering::Relaxed);
         self.is_active.store(false, Ordering::Relaxed);
         let _ = self.audio_ctx.close();
     }
@@ -70,6 +76,7 @@ async fn vad_loop(
     is_speaking_signal: Signal<bool>,
     is_muted_signal: Signal<bool>,
     active_flag: Arc<AtomicBool>,
+    suppress_trailing_ws: Arc<AtomicBool>,
 ) {
     let bin_count = analyser.frequency_bin_count() as usize;
     let mut buffer = vec![0u8; bin_count];
@@ -119,6 +126,8 @@ async fn vad_loop(
 
     if current_speaking {
         is_speaking_signal.set(false);
-        let _ = WsService::send_voice_speaking(channel_id, false).await;
+        if !suppress_trailing_ws.load(Ordering::Relaxed) {
+            let _ = WsService::send_voice_speaking(channel_id, false).await;
+        }
     }
 }

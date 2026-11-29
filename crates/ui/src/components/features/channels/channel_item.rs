@@ -1,11 +1,8 @@
-use sycamore::{futures::spawn_local_scoped, prelude::*, web::console_error};
+use sycamore::prelude::*;
 
-use crate::{
-    components::{
-        common::{ChannelContext, VoiceContext, classes},
-        ui::icons::{HashIcon, Volume2Icon},
-    },
-    gateway::service::WsService,
+use crate::components::{
+    common::{ChannelContext, VoiceContext, classes},
+    ui::icons::{HashIcon, Volume2Icon},
 };
 use gilvave_core::dto::servers::channels::{ChannelType, ChannelView};
 
@@ -68,47 +65,20 @@ pub fn ChannelItem(channel_view: ChannelView) -> View {
         create_memo(move || is_voice && !channel_members.with(|m| m.is_empty()));
 
     let on_click = move |_| {
-        spawn_local_scoped(async move {
-            let channel_item = channel_signal.get_clone();
-            let channel_item_id = channel_item.id;
+        let channel_item = channel_signal.get_clone();
+        let channel_item_id = channel_item.id;
 
-            let context = use_context::<ChannelContext>();
-            if let Some(prev) = context.current.with(|c| c.as_ref().cloned()) {
-                if prev.id == channel_item_id {
-                    return;
-                }
+        let context = use_context::<ChannelContext>();
+        if let Some(prev) = context.current.with(|c| c.as_ref().cloned())
+            && prev.id == channel_item_id
+        {
+            return;
+        }
 
-                if prev.r#type == ChannelType::TEXT {
-                    let prev_id = prev.id;
-                    spawn_local_scoped(async move {
-                        let _ = WsService::left_channel(prev_id).await;
-                    });
-                }
-            }
-
-            if channel_item.r#type == ChannelType::TEXT {
-                web_sys::console::log_1(
-                    &format!("[CHANNEL_ITEM] clicked text channel: {channel_item_id}").into(),
-                );
-                context.current.set(Some(channel_item));
-
-                let res = WsService::join_channel(channel_item_id).await;
-                if let Err(err) = res {
-                    console_error!("join channel error: {err:#?}");
-                }
-
-                let _ = WsService::channel_history_before(
-                    channel_item_id,
-                    time::OffsetDateTime::now_utc(),
-                )
-                .await;
-            } else {
-                web_sys::console::log_1(
-                    &format!("[CHANNEL_ITEM] clicked voice channel: {channel_item_id}").into(),
-                );
-                context.current.set(Some(channel_item));
-            }
-        });
+        web_sys::console::log_1(
+            &format!("[CHANNEL_ITEM] clicked channel: {channel_item_id}").into(),
+        );
+        context.current.set(Some(channel_item));
     };
 
     view! {

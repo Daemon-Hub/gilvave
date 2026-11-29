@@ -29,12 +29,17 @@ pub struct VoiceContext {
     pub is_speaking: Signal<bool>,
     pub is_camera_on: Signal<bool>,
     pub is_screen_sharing: Signal<bool>,
+    pub is_screen_audio_enabled: Signal<bool>,
+    pub screen_volume: Signal<f64>,
+    pub is_screen_muted: Signal<bool>,
     pub video_codec_preference: Signal<VideoCodecPreference>,
     pub local_camera_stream: Signal<Option<web_sys::MediaStream>>,
     pub local_screen_stream: Signal<Option<web_sys::MediaStream>>,
     pub remote_video_streams: Signal<HashMap<UserId, web_sys::MediaStream>>,
     pub remote_screen_streams: Signal<HashMap<UserId, web_sys::MediaStream>>,
+    pub remote_screen_audio_streams: Signal<HashMap<UserId, web_sys::MediaStream>>,
     pub pinned_user_id: Signal<Option<UserId>>,
+    pub selected_screen_user_id: Signal<Option<UserId>>,
     pub is_focus_mode: Signal<bool>,
     pub channel_participants: Signal<HashMap<ChannelId, Vec<VoiceParticipantView>>>,
 }
@@ -59,6 +64,7 @@ pub struct ChannelContext {
     pub text: Signal<Vec<ChannelView>>,
     pub voice: Signal<Vec<ChannelView>>,
     pub messages: Signal<Vec<MessageView>>,
+    pub is_direct_exists: Signal<Option<bool>>,
 }
 
 #[derive(Clone, Copy)]
@@ -159,5 +165,6 @@ pub struct UiModalContext {
     pub lightbox_image: Signal<Option<(String, String)>>,
     pub active_fullscreen_video: Signal<Option<super::media::ActiveFullscreenVideo>>,
     pub pending_attachments: Signal<Vec<super::media::PendingAttachment>>,
+    pub pending_deleted_file_ids: Signal<Vec<gilvave_core::ids::FileId>>,
     pub is_uploading_attachment: Signal<bool>,
 }

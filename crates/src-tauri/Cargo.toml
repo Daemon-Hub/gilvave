@@ -1,9 +1,13 @@
 [package]
 name = "gilvave"
 version.workspace = true
+rust-version.workspace = true
 description.workspace = true
 authors.workspace = true
 edition.workspace = true
+
+[lints]
+workspace = true
 
 [lib]
 name = "gilvave_lib"
@@ -19,7 +23,6 @@ rusqlite_migration = { version = "2.7.0", features = ["from-directory"] }
 tauri-plugin-tracing = "0.3.4"
 
 futures-util.workspace = true
-rayon.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true

@@ -2,7 +2,8 @@
 
 use super::format_friend_date;
 use crate::components::ui::icons::{
-    BanIcon, ChatBubbleIcon, CloseSmallIcon, SearchIcon, TrashIcon, UserPlusIcon, UsersIcon,
+    BanIcon, ChatBubbleIcon, CloseSmallIcon, SearchIcon, TrashIcon, UserAvatar, UserPlusIcon,
+    UsersIcon,
 };
 use gilvave_core::{dto::users::friends::FriendView, ids::UserId};
 use sycamore::prelude::*;
@@ -17,7 +18,7 @@ pub(crate) fn view_all_friends<F1, F2, F3, F4>(
     on_open_add: F4,
 ) -> View
 where
-    F1: Fn(String) + Copy + 'static,
+    F1: Fn(UserId, String) + Copy + 'static,
     F2: Fn(UserId) + Copy + 'static,
     F3: Fn(UserId) + Copy + 'static,
     F4: Fn() + Copy + 'static,
@@ -63,7 +64,7 @@ where
             }
 
             div(class="friends-section-header") {
-                span { (format!("ВСЕ ДРУЗЬЯ — {}", filtered_friends.with(|f| f.len()))) }
+                span { (format!("ВСЕ ДРУЗЬЯ: {}", filtered_friends.with(|f| f.len()))) }
             }
 
             (if is_loading.get() && friends_signal.with(|f| f.is_empty()) {
@@ -107,21 +108,10 @@ where
                                 let f_avatar = friend.avatar.clone();
                                 let date_str = format_friend_date(friend.created_at);
 
-                                let initial = f_name
-                                    .chars()
-                                    .next()
-                                    .unwrap_or('?')
-                                    .to_uppercase()
-                                    .to_string();
-
                                 let avatar_view = if !f_avatar.is_empty() {
                                     view! { img(src=f_avatar, alt="", class="friend-avatar-img") }
                                 } else {
-                                    view! {
-                                        div(class="friend-avatar-fallback") {
-                                            span { (initial) }
-                                        }
-                                    }
+                                    view! { UserAvatar() }
                                 };
 
                                 let name_for_chat = f_name.clone();
@@ -150,7 +140,7 @@ where
                                             button(
                                                 class="friend-action-icon-btn chat",
                                                 title="Написать личное сообщение",
-                                                on:click=move |_| on_start_chat(name_for_chat.clone()),
+                                                on:click=move |_| on_start_chat(f_id, name_for_chat.clone()),
                                             ) {
                                                 ChatBubbleIcon()
                                             }

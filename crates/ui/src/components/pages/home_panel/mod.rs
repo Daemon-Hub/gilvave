@@ -98,6 +98,7 @@ pub fn HomePanel() -> View {
         lightbox_image: create_signal(None),
         active_fullscreen_video: create_signal(None),
         pending_attachments: create_signal(Vec::new()),
+        pending_deleted_file_ids: create_signal(Vec::new()),
         is_uploading_attachment: create_signal(false),
     };
     provide_context(ui_modal_context);
@@ -173,6 +174,7 @@ pub fn HomePanel() -> View {
         voice: create_signal::<Vec<ChannelView>>(vec![]),
         current: create_signal::<Option<ChannelView>>(None),
         messages: create_signal::<Vec<MessageView>>(vec![]),
+        is_direct_exists: create_signal::<Option<bool>>(None),
     };
     provide_context(channel_context);
 
@@ -185,9 +187,17 @@ pub fn HomePanel() -> View {
             "H264" => gilvave_core::dto::voice::VideoCodecPreference::H264,
             "VP9" => gilvave_core::dto::voice::VideoCodecPreference::Vp9,
             "AV1" => gilvave_core::dto::voice::VideoCodecPreference::Av1,
-            _ => gilvave_core::dto::voice::VideoCodecPreference::Auto,
+            _ => gilvave_core::dto::voice::VideoCodecPreference::Vp8,
         })
         .unwrap_or_default();
+
+    let cached_screen_volume = web_sys::window()
+        .and_then(|w| w.local_storage().ok())
+        .flatten()
+        .and_then(|s| s.get_item("gilvave_screen_volume").ok().flatten())
+        .and_then(|val| val.parse::<f64>().ok())
+        .map(|v| v.clamp(0.0, 1.0))
+        .unwrap_or(1.0);
 
     let voice_context = VoiceContext {
         current_channel_id: create_signal(None),
@@ -196,91 +206,105 @@ pub fn HomePanel() -> View {
         is_speaking: create_signal(false),
         is_camera_on: create_signal(false),
         is_screen_sharing: create_signal(false),
+        is_screen_audio_enabled: create_signal(false),
+        screen_volume: create_signal(cached_screen_volume),
+        is_screen_muted: create_signal(false),
         video_codec_preference: create_signal(cached_codec),
         local_camera_stream: create_signal(None),
         local_screen_stream: create_signal(None),
         remote_video_streams: create_signal(std::collections::HashMap::new()),
         remote_screen_streams: create_signal(std::collections::HashMap::new()),
+        remote_screen_audio_streams: create_signal(std::collections::HashMap::new()),
         pinned_user_id: create_signal(None),
+        selected_screen_user_id: create_signal(None),
         is_focus_mode: create_signal(false),
         channel_participants: create_signal(std::collections::HashMap::new()),
     };
     provide_context(voice_context);
 
-    let mut ws_started = false;
+    let session_active = create_signal(false);
+    let gw_listener_started = create_signal(false);
+
     create_effect(move || {
-        if screen_wrapper.is_home() && !ws_started {
-            ws_started = true;
+        if !screen_wrapper.is_home() {
+            session_active.set(false);
+            return;
+        }
+        if session_active.get_untracked() {
+            return;
+        }
+        session_active.set(true);
 
-            // 1. Instant 0ms cache restore from localStorage & SQLite
-            if let Some(storage) = web_sys::window()
-                .and_then(|w| w.local_storage().ok())
-                .flatten()
-            {
-                if let Ok(Some(name)) = storage.get_item("gilvave_cached_username") {
-                    user_profile.username.set(name);
-                }
-                if let Ok(Some(avatar)) = storage.get_item("gilvave_cached_avatar") {
-                    user_profile.avatar.set(avatar);
-                }
-                if let Ok(Some(bio)) = storage.get_item("gilvave_cached_bio") {
-                    user_profile.bio.set(bio);
-                }
-                if let Ok(Some(id_str)) = storage.get_item("gilvave_cached_user_id")
-                    && let Ok(uuid) = gilvave_core::uuid::Uuid::parse_str(&id_str)
-                {
-                    user_profile
-                        .user_id
-                        .set(Some(gilvave_core::ids::UserId::from(uuid)));
-                }
+        // 1. Instant 0ms cache restore from localStorage & SQLite
+        if let Some(storage) = web_sys::window()
+            .and_then(|w| w.local_storage().ok())
+            .flatten()
+        {
+            if let Ok(Some(name)) = storage.get_item("gilvave_cached_username") {
+                user_profile.username.set(name);
             }
+            if let Ok(Some(avatar)) = storage.get_item("gilvave_cached_avatar") {
+                user_profile.avatar.set(avatar);
+            }
+            if let Ok(Some(bio)) = storage.get_item("gilvave_cached_bio") {
+                user_profile.bio.set(bio);
+            }
+            if let Ok(Some(id_str)) = storage.get_item("gilvave_cached_user_id")
+                && let Ok(uuid) = gilvave_core::uuid::Uuid::parse_str(&id_str)
+            {
+                user_profile
+                    .user_id
+                    .set(Some(gilvave_core::ids::UserId::from(uuid)));
+            }
+        }
 
-            spawn_local_scoped(async move {
-                let cached = CacheService::get_cached_servers().await;
-                if !cached.is_empty() {
-                    server_context.list.set(cached);
-                }
-            });
+        spawn_local_scoped(async move {
+            let cached = CacheService::get_cached_servers().await;
+            if !cached.is_empty() && screen_wrapper.is_home() {
+                server_context.list.set(cached);
+            }
+            let cached_friends = CacheService::get_cached_friends().await;
+            if !cached_friends.is_empty() && screen_wrapper.is_home() {
+                user_profile.friends.set(cached_friends);
+            }
+        });
 
-            // 2. Start WebSocket background connection loop
-            spawn_local_scoped(async move {
-                let _ = WsService::listen_web_socket().await;
-            });
+        // 2. Start WebSocket background connection loop
+        spawn_local_scoped(async move {
+            let _ = WsService::listen_web_socket().await;
+        });
 
-            // 3. Initial network fetch & retry loop for delayed connections or empty cache
-            spawn_local_scoped(async move {
-                let servers_synced = sync_servers_to_context(server_context).await;
-                let _ = sync_profile_to_context(user_profile).await;
+        // 3. Initial network fetch & retry loop for delayed connections or empty cache
+        spawn_local_scoped(async move {
+            let servers_synced = sync_servers_to_context(server_context).await;
+            let _ = sync_profile_to_context(user_profile).await;
 
-                if !servers_synced && server_context.list.with(|l| l.is_empty()) {
-                    for delay_sec in [1, 2, 3, 5] {
-                        gloo_timers::future::sleep(core::time::Duration::from_secs(delay_sec))
-                            .await;
-                        if !server_context.list.with(|l| l.is_empty()) {
-                            break;
-                        }
-                        web_sys::console::log_1(
-                            &"[HOME_PANEL] Retrying servers sync due to delayed initial connection...".into(),
-                        );
-                        if sync_servers_to_context(server_context).await {
-                            let _ = sync_profile_to_context(user_profile).await;
-                            break;
-                        }
+            if !servers_synced && server_context.list.with(|l| l.is_empty()) {
+                for delay_sec in [1, 2, 3, 5] {
+                    gloo_timers::future::sleep(core::time::Duration::from_secs(delay_sec)).await;
+                    if !screen_wrapper.is_home() || !server_context.list.with(|l| l.is_empty()) {
+                        break;
+                    }
+                    if sync_servers_to_context(server_context).await {
+                        let _ = sync_profile_to_context(user_profile).await;
+                        break;
                     }
                 }
-            });
+            }
+        });
 
-            // 4. Reactive WebSocket gateway event listener: re-sync servers and profile immediately on connect / reconnect
+        // 4. Subscribe to gateway events only once per mounted HomePanel
+        if !gw_listener_started.get_untracked() {
+            gw_listener_started.set(true);
             let mut gw_rx = crate::gateway::handler::subscribe_gateway_events();
             spawn_local_scoped(async move {
                 use futures_util::StreamExt;
                 while let Some(event) = gw_rx.next().await {
+                    if !screen_wrapper.is_home() {
+                        continue;
+                    }
                     match event {
                         crate::gateway::handler::GatewayEvent::Connected => {
-                            web_sys::console::log_1(
-                                &"[HOME_PANEL] Gateway connected -> syncing servers & profile"
-                                    .into(),
-                            );
                             sync_servers_to_context(server_context).await;
                             sync_profile_to_context(user_profile).await;
                             if let Some(srv) = server_context.current.get_clone() {
@@ -310,6 +334,30 @@ pub fn HomePanel() -> View {
                                 set.remove(&user_id);
                             });
                         }
+                        crate::gateway::handler::GatewayEvent::Disconnected => {
+                            if voice_context.current_channel_id.get_untracked().is_some() {
+                                crate::voice::VoiceManager::disconnect(
+                                    voice_context,
+                                    user_profile.user_id.get_untracked(),
+                                )
+                                .await;
+                            }
+                        }
+                        crate::gateway::handler::GatewayEvent::VoiceCallMoved { channel_id }
+                            if voice_context.current_channel_id.get_untracked()
+                                == Some(channel_id) =>
+                        {
+                            crate::voice::VoiceManager::disconnect(
+                                voice_context,
+                                user_profile.user_id.get_untracked(),
+                            )
+                            .await;
+                            crate::components::ui::context_menu::show_toast(
+                                &ui_modal_context,
+                                true,
+                                "Голосовой звонок перенесён в другое окно.".into(),
+                            );
+                        }
                         crate::gateway::handler::GatewayEvent::VoiceRoomJoined {
                             channel_id,
                             participants,
@@ -319,9 +367,6 @@ pub fn HomePanel() -> View {
                             });
                             if voice_context.current_channel_id.get() == Some(channel_id) {
                                 voice_context.participants.set(participants);
-                                voice_context
-                                    .connection_status
-                                    .set(VoiceConnectionStatus::Connected);
                             }
                         }
                         crate::gateway::handler::GatewayEvent::VoiceParticipantJoined {
@@ -349,13 +394,22 @@ pub fn HomePanel() -> View {
                                     list.retain(|p| p.user_id != user_id);
                                 }
                             });
-                            voice_context.remote_video_streams.update(|map| {
-                                map.remove(&user_id);
-                            });
-                            voice_context.remote_screen_streams.update(|map| {
-                                map.remove(&user_id);
-                            });
                             if voice_context.current_channel_id.get() == Some(channel_id) {
+                                voice_context.remote_video_streams.update(|map| {
+                                    map.remove(&user_id);
+                                });
+                                voice_context.remote_screen_streams.update(|map| {
+                                    map.remove(&user_id);
+                                });
+                                voice_context.remote_screen_audio_streams.update(|map| {
+                                    map.remove(&user_id);
+                                });
+                                if voice_context.selected_screen_user_id.get() == Some(user_id) {
+                                    voice_context.selected_screen_user_id.set(None);
+                                }
+                                if voice_context.pinned_user_id.get() == Some(user_id) {
+                                    voice_context.pinned_user_id.set(None);
+                                }
                                 voice_context.participants.update(|list| {
                                     list.retain(|p| p.user_id != user_id);
                                 });
@@ -412,16 +466,6 @@ pub fn HomePanel() -> View {
                             is_camera_on,
                             is_screen_sharing,
                         } => {
-                            if !is_camera_on {
-                                voice_context.remote_video_streams.update(|map| {
-                                    map.remove(&user_id);
-                                });
-                            }
-                            if !is_screen_sharing {
-                                voice_context.remote_screen_streams.update(|map| {
-                                    map.remove(&user_id);
-                                });
-                            }
                             voice_context.channel_participants.update(|map| {
                                 if let Some(list) = map.get_mut(&channel_id)
                                     && let Some(p) = list.iter_mut().find(|p| p.user_id == user_id)
@@ -431,6 +475,23 @@ pub fn HomePanel() -> View {
                                 }
                             });
                             if voice_context.current_channel_id.get() == Some(channel_id) {
+                                if !is_camera_on {
+                                    voice_context.remote_video_streams.update(|map| {
+                                        map.remove(&user_id);
+                                    });
+                                }
+                                if !is_screen_sharing {
+                                    voice_context.remote_screen_streams.update(|map| {
+                                        map.remove(&user_id);
+                                    });
+                                    voice_context.remote_screen_audio_streams.update(|map| {
+                                        map.remove(&user_id);
+                                    });
+                                    if voice_context.selected_screen_user_id.get() == Some(user_id)
+                                    {
+                                        voice_context.selected_screen_user_id.set(None);
+                                    }
+                                }
                                 voice_context.participants.update(|list| {
                                     if let Some(p) = list.iter_mut().find(|p| p.user_id == user_id)
                                     {
@@ -455,7 +516,8 @@ pub fn HomePanel() -> View {
                         } if voice_context.current_channel_id.get() == Some(channel_id) => {
                             wasm_bindgen_futures::spawn_local(async move {
                                 if let Err(e) =
-                                    crate::voice::VoiceManager::handle_signal(signal).await
+                                    crate::voice::VoiceManager::handle_signal(channel_id, signal)
+                                        .await
                                 {
                                     web_sys::console::error_1(
                                         &format!("[VoiceManager] Signal error: {e}").into(),
@@ -528,6 +590,13 @@ pub fn HomePanel() -> View {
         channel_context
             .current
             .with(|c| c.as_ref().map(|ch| ch.r#type))
+    });
+
+    let should_show_members = create_memo(move || {
+        let is_server_selected = server_context.current.with(|c| c.is_some());
+        let in_voice = active_channel_type.get() == Some(ChannelType::VOICE)
+            || voice_context.current_channel_id.get().is_some();
+        is_server_selected && !in_voice
     });
 
     let context_menu_ctx = use_context::<crate::components::ui::ContextMenuContext>();
@@ -624,7 +693,7 @@ pub fn HomePanel() -> View {
                             ChannelPanel()
 
                             (match active_channel_type.get() {
-                                Some(ChannelType::TEXT) => view! { MessagesArea() },
+                                Some(ChannelType::TEXT) | Some(ChannelType::DIRECT) => view! { MessagesArea() },
                                 Some(ChannelType::VOICE) => view! { VoiceChannelArea() },
                                 None => view! {
                                     div(class="no-channel-selected") {
@@ -647,10 +716,7 @@ pub fn HomePanel() -> View {
             }
 
             (move || {
-                let is_server_selected = server_context.current.with(|c| c.is_some());
-                let in_voice = active_channel_type.get() == Some(ChannelType::VOICE)
-                    || voice_context.current_channel_id.get().is_some();
-                if is_server_selected && !in_voice {
+                if should_show_members.get() {
                     view! { MembersPanel() }
                 } else {
                     view! {}
@@ -753,13 +819,9 @@ fn ImageLightbox(lightbox_sig: Signal<Option<(String, String)>>) -> View {
     };
     let is_ready = src.starts_with("data:") || src.starts_with("blob:");
     let is_remote = crate::utils::is_tauri() && !is_ready;
-    let is_loading = create_signal(is_remote);
+    let is_loading = create_signal(false);
     let is_img_error = create_signal(false);
-    let src_sig = create_signal(if is_remote {
-        String::new()
-    } else {
-        canonical_url.clone()
-    });
+    let src_sig = create_signal(canonical_url.clone());
     let alt_sig = create_signal(alt.clone());
 
     if is_remote {
@@ -782,18 +844,10 @@ fn ImageLightbox(lightbox_sig: Signal<Option<(String, String)>>) -> View {
             if let gilvave_core::dto::command::CommandResult::Ok(
                 gilvave_core::dto::command::CommandResponse::GetCachedMedia(Some(data_url)),
             ) = crate::utils::invoke_command(cmd.to_json()).await
+                && is_img_error.get_untracked()
             {
                 src_sig.set(data_url);
-                is_loading.set(false);
                 is_img_error.set(false);
-            } else if src_for_cache.starts_with("http://") || src_for_cache.starts_with("https://")
-            {
-                src_sig.set(src_for_cache);
-                is_loading.set(false);
-                is_img_error.set(false);
-            } else {
-                is_loading.set(false);
-                is_img_error.set(true);
             }
         });
     }
@@ -918,6 +972,7 @@ async fn sync_profile_to_context(user_profile: UserProfileContext) -> bool {
         }
 
         if let Ok(friends) = Api::get_friends().await {
+            CacheService::sync_cached_friends(friends.clone()).await;
             user_profile.friends.set(friends);
         }
         true

@@ -1,6 +1,17 @@
 @use '../../common/variables' as *;
 @use '../../common/mixins' as *;
 
+@mixin cyber-file-kind($accent, $tint: 18%) {
+    background: linear-gradient(155deg, color-mix(in srgb, $accent $tint, transparent) 0%, $color-file-badge-deep 75%);
+    border-color: color-mix(in srgb, $accent 45%, transparent);
+    color: $accent;
+    box-shadow: 0 0 12px color-mix(in srgb, $accent 25%, transparent), $shadow-file-badge;
+
+    .cyber-corner-notch {
+        background: $accent;
+    }
+}
+
 .message,
 .message-item,
 .message-bubble,
@@ -144,14 +155,14 @@
                     flex-shrink: 0;
                     border-radius: 7px;
                     clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 0 100%);
-                    background: rgba(14, 16, 24, 0.9);
-                    border: 1px solid rgba(255, 255, 255, 0.14);
+                    background: $color-file-badge-bg;
+                    border: 1px solid $color-file-badge-border;
                     box-sizing: border-box;
                     padding: 4px 3px 3px;
                     gap: 1px;
                     user-select: none;
                     transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s ease, filter 0.2s ease;
-                    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+                    box-shadow: $shadow-file-badge;
 
                     .cyber-corner-notch {
                         position: absolute;
@@ -190,102 +201,39 @@
                     }
 
                     &.kind-pdf {
-                        background: linear-gradient(155deg, rgba(255, 46, 91, 0.18) 0%, rgba(14, 16, 24, 0.95) 75%);
-                        border-color: rgba(255, 46, 91, 0.45);
-                        color: #ff2e5b;
-                        box-shadow: 0 0 12px rgba(255, 46, 91, 0.25), 0 4px 12px rgba(0, 0, 0, 0.35);
-
-                        .cyber-corner-notch {
-                            background: #ff2e5b;
-                        }
+                        @include cyber-file-kind($color-file-pdf);
                     }
 
                     &.kind-code {
-                        background: linear-gradient(155deg, rgba(0, 245, 255, 0.18) 0%, rgba(14, 16, 24, 0.95) 75%);
-                        border-color: rgba(0, 245, 255, 0.45);
-                        color: #00f5ff;
-                        box-shadow: 0 0 12px rgba(0, 245, 255, 0.25), 0 4px 12px rgba(0, 0, 0, 0.35);
-
-                        .cyber-corner-notch {
-                            background: #00f5ff;
-                        }
+                        @include cyber-file-kind($color-file-code);
                     }
 
                     &.kind-archive {
-                        background: linear-gradient(155deg, rgba(255, 183, 3, 0.18) 0%, rgba(14, 16, 24, 0.95) 75%);
-                        border-color: rgba(255, 183, 3, 0.45);
-                        color: #ffb703;
-                        box-shadow: 0 0 12px rgba(255, 183, 3, 0.25), 0 4px 12px rgba(0, 0, 0, 0.35);
-
-                        .cyber-corner-notch {
-                            background: #ffb703;
-                        }
+                        @include cyber-file-kind($color-file-archive);
                     }
 
                     &.kind-audio {
-                        background: linear-gradient(155deg, rgba(224, 86, 253, 0.18) 0%, rgba(14, 16, 24, 0.95) 75%);
-                        border-color: rgba(224, 86, 253, 0.45);
-                        color: #e056fd;
-                        box-shadow: 0 0 12px rgba(224, 86, 253, 0.25), 0 4px 12px rgba(0, 0, 0, 0.35);
-
-                        .cyber-corner-notch {
-                            background: #e056fd;
-                        }
+                        @include cyber-file-kind($color-file-audio);
                     }
 
                     &.kind-sheet {
-                        background: linear-gradient(155deg, rgba(5, 255, 161, 0.18) 0%, rgba(14, 16, 24, 0.95) 75%);
-                        border-color: rgba(5, 255, 161, 0.45);
-                        color: #05ffa1;
-                        box-shadow: 0 0 12px rgba(5, 255, 161, 0.25), 0 4px 12px rgba(0, 0, 0, 0.35);
-
-                        .cyber-corner-notch {
-                            background: #05ffa1;
-                        }
+                        @include cyber-file-kind($color-file-sheet);
                     }
 
                     &.kind-doc {
-                        background: linear-gradient(155deg, rgba(0, 210, 255, 0.18) 0%, rgba(14, 16, 24, 0.95) 75%);
-                        border-color: rgba(0, 210, 255, 0.45);
-                        color: #00d2ff;
-                        box-shadow: 0 0 12px rgba(0, 210, 255, 0.25), 0 4px 12px rgba(0, 0, 0, 0.35);
-
-                        .cyber-corner-notch {
-                            background: #00d2ff;
-                        }
+                        @include cyber-file-kind($color-file-doc);
                     }
 
                     &.kind-exe {
-                        background: linear-gradient(155deg, rgba(255, 107, 8, 0.18) 0%, rgba(14, 16, 24, 0.95) 75%);
-                        border-color: rgba(255, 107, 8, 0.45);
-                        color: #ff6b08;
-                        box-shadow: 0 0 12px rgba(255, 107, 8, 0.25), 0 4px 12px rgba(0, 0, 0, 0.35);
-
-                        .cyber-corner-notch {
-                            background: #ff6b08;
-                        }
+                        @include cyber-file-kind($color-file-exe);
                     }
 
                     &.kind-image {
-                        background: linear-gradient(155deg, rgba(255, 56, 142, 0.18) 0%, rgba(14, 16, 24, 0.95) 75%);
-                        border-color: rgba(255, 56, 142, 0.45);
-                        color: #ff388e;
-                        box-shadow: 0 0 12px rgba(255, 56, 142, 0.25), 0 4px 12px rgba(0, 0, 0, 0.35);
-
-                        .cyber-corner-notch {
-                            background: #ff388e;
-                        }
+                        @include cyber-file-kind($color-file-image);
                     }
 
                     &.kind-generic {
-                        background: linear-gradient(155deg, rgba(148, 163, 184, 0.12) 0%, rgba(14, 16, 24, 0.95) 75%);
-                        border-color: rgba(148, 163, 184, 0.35);
-                        color: #94a3b8;
-                        box-shadow: 0 0 10px rgba(148, 163, 184, 0.15), 0 4px 12px rgba(0, 0, 0, 0.35);
-
-                        .cyber-corner-notch {
-                            background: #94a3b8;
-                        }
+                        @include cyber-file-kind($color-file-generic, 12%);
                     }
                 }
 
@@ -325,7 +273,7 @@
                     border: 1px solid $color-white-alpha-12;
                     color: $color-text-heading;
                     cursor: pointer;
-                    outline: none;
+                    @include focus-visible-ring;
                     padding: 0;
                     transition: background 0.15s ease, color 0.15s ease, transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 

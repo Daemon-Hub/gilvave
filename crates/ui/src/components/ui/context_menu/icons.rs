@@ -132,6 +132,38 @@ pub(crate) fn MenuIcon(name: &'static str) -> View {
                 line(x1="12", y1="3", x2="12", y2="15")
             }
         },
+        "check" => view! {
+            svg(viewBox="0 0 24 24", fill="none", stroke="currentColor", stroke-width="2", stroke-linecap="round", stroke-linejoin="round") {
+                rect(x="3", y="3", width="18", height="18", rx="4", ry="4")
+                polyline(points="9 12 11.5 14.5 16 9.5")
+            }
+        },
+        "square" => view! {
+            svg(viewBox="0 0 24 24", fill="none", stroke="currentColor", stroke-width="2", stroke-linecap="round", stroke-linejoin="round") {
+                rect(x="3", y="3", width="18", height="18", rx="4", ry="4")
+            }
+        },
+        "volume" => view! {
+            svg(viewBox="0 0 24 24", fill="none", stroke="currentColor", stroke-width="2", stroke-linecap="round", stroke-linejoin="round") {
+                polygon(points="11 5 6 9 2 9 2 15 6 15 11 19 11 5")
+                path(d="M15.54 8.46a5 5 0 0 1 0 7.07")
+                path(d="M19.07 4.93a10 10 0 0 1 0 14.14")
+            }
+        },
+        "volume_off" => view! {
+            svg(viewBox="0 0 24 24", fill="none", stroke="currentColor", stroke-width="2", stroke-linecap="round", stroke-linejoin="round") {
+                polygon(points="11 5 6 9 2 9 2 15 6 15 11 19 11 5")
+                line(x1="23", y1="9", x2="17", y2="15")
+                line(x1="17", y1="9", x2="23", y2="15")
+            }
+        },
+        "screen" => view! {
+            svg(viewBox="0 0 24 24", fill="none", stroke="currentColor", stroke-width="2", stroke-linecap="round", stroke-linejoin="round") {
+                rect(x="2", y="3", width="20", height="14", rx="2", ry="2")
+                line(x1="8", y1="21", x2="16", y2="21")
+                line(x1="12", y1="17", x2="12", y2="21")
+            }
+        },
         _ => view! {
             svg(viewBox="0 0 24 24", fill="none", stroke="currentColor", stroke-width="2", stroke-linecap="round", stroke-linejoin="round") {
                 circle(cx="12", cy="12", r="1")

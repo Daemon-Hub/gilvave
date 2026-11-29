@@ -60,7 +60,7 @@
         border: none;
         color: $color-text-heading;
         font-size: $font-size-sm;
-        outline: none;
+        @include focus-visible-ring;
 
         &::placeholder {
             color: $color-text-muted;

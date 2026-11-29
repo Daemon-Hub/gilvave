@@ -2,15 +2,114 @@
 
 use crate::components::{
     common::{UserProfileContext, VoiceContext, classes},
-    ui::icons::{
-        FullscreenIcon, GearIcon, HeadphonesIcon, HeadphonesOffIcon, MicIcon, MicOffIcon,
-        PhoneOffIcon, PinIcon, ScreenShareIcon, ScreenShareOffIcon, VideoIcon, VideoOffIcon,
+    ui::{
+        context_menu::{ContextMenuContext, ContextMenuItem},
+        icons::{
+            FullscreenIcon, GearIcon, HeadphonesIcon, HeadphonesOffIcon, MicIcon, MicOffIcon,
+            PhoneOffIcon, PinIcon, ScreenShareIcon, ScreenShareOffIcon, VideoIcon, VideoOffIcon,
+        },
     },
 };
 use gilvave_core::dto::voice::{VideoCodecPreference, VoiceParticipantView};
+use std::rc::Rc;
 use sycamore::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
+
+#[component(inline_props)]
+fn StreamVolumeIcon(is_muted: bool) -> View {
+    if is_muted {
+        view! {
+            svg(viewBox="0 0 24 24", fill="none", stroke="currentColor", stroke-width="2", stroke-linecap="round", stroke-linejoin="round") {
+                polygon(points="11 5 6 9 2 9 2 15 6 15 11 19 11 5")
+                line(x1="23", y1="9", x2="17", y2="15")
+                line(x1="17", y1="9", x2="23", y2="15")
+            }
+        }
+    } else {
+        view! {
+            svg(viewBox="0 0 24 24", fill="none", stroke="currentColor", stroke-width="2", stroke-linecap="round", stroke-linejoin="round") {
+                polygon(points="11 5 6 9 2 9 2 15 6 15 11 19 11 5")
+                path(d="M15.54 8.46a5 5 0 0 1 0 7.07")
+                path(d="M19.07 4.93a10 10 0 0 1 0 14.14")
+            }
+        }
+    }
+}
+
+#[component]
+fn ScreenVolumeControl() -> View {
+    let voice_ctx = use_context::<VoiceContext>();
+    let effective_pct = create_memo(move || {
+        if voice_ctx.is_screen_muted.get() {
+            0
+        } else {
+            (voice_ctx.screen_volume.get().clamp(0.0, 1.0) * 100.0).round() as i32
+        }
+    });
+
+    let on_toggle_mute = move |_| {
+        voice_ctx.is_screen_muted.update(|m| *m = !*m);
+    };
+
+    let on_volume_input = move |e: web_sys::Event| {
+        if let Some(input) = e
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+            && let Ok(pct) = input.value().parse::<f64>()
+        {
+            let vol = (pct / 100.0).clamp(0.0, 1.0);
+            voice_ctx.screen_volume.set(vol);
+            voice_ctx.is_screen_muted.set(vol == 0.0);
+            if let Some(storage) = web_sys::window()
+                .and_then(|w| w.local_storage().ok())
+                .flatten()
+            {
+                let _ = storage.set_item("gilvave_screen_volume", &format!("{vol:.2}"));
+            }
+        }
+    };
+
+    view! {
+        div(class="screen-volume-control") {
+            button(
+                r#type="button",
+                class=classes(vec![
+                    "theater-action-btn screen-volume-btn".into(),
+                    ("muted", voice_ctx.is_screen_muted.into()).into(),
+                ]),
+                title=move || if voice_ctx.is_screen_muted.get() {
+                    "Включить звук трансляции"
+                } else {
+                    "Выключить звук трансляции"
+                },
+                aria-label=move || if voice_ctx.is_screen_muted.get() {
+                    "Включить звук трансляции"
+                } else {
+                    "Выключить звук трансляции"
+                },
+                on:click=on_toggle_mute,
+            ) {
+                (move || {
+                    let muted = voice_ctx.is_screen_muted.get();
+                    view! { StreamVolumeIcon(is_muted=muted) }
+                })
+            }
+            input(
+                r#type="range",
+                min="0",
+                max="100",
+                class="screen-volume-slider",
+                aria-label="Громкость трансляции",
+                prop:value=move || effective_pct.get().to_string(),
+                on:input=on_volume_input,
+            )
+            span(class="screen-volume-pct") {
+                (move || format!("{}%", effective_pct.get()))
+            }
+        }
+    }
+}
 
 fn toggle_element_fullscreen(node_ref: NodeRef) {
     if let Some(elem) = node_ref
@@ -27,41 +126,65 @@ fn toggle_element_fullscreen(node_ref: NodeRef) {
 }
 
 #[component(inline_props)]
-fn VideoTile(stream: web_sys::MediaStream, is_mirrored: bool) -> View {
+fn VideoTile(
+    stream: web_sys::MediaStream,
+    is_mirrored: bool,
+    #[prop(default)] playback: Option<Signal<bool>>,
+) -> View {
     let video_ref = create_node_ref();
     let stream_clone = stream.clone();
+    let mounted_video: std::rc::Rc<std::cell::RefCell<Option<web_sys::HtmlVideoElement>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(None));
+    let mounted_video_effect = mounted_video.clone();
+    let mounted_video_cleanup = mounted_video;
+    let on_loaded_holder = std::rc::Rc::new(std::cell::RefCell::new(None::<Closure<dyn Fn()>>));
+    let on_loaded_effect = on_loaded_holder.clone();
+    let on_loaded_cleanup = on_loaded_holder;
 
     create_effect(move || {
         if let Some(video) = video_ref
             .try_get()
             .and_then(|n| n.dyn_into::<web_sys::HtmlVideoElement>().ok())
         {
+            *mounted_video_effect.borrow_mut() = Some(video.clone());
+            video.set_onloadedmetadata(None);
+            *on_loaded_effect.borrow_mut() = None;
+
             video.set_muted(true);
             video.set_src_object(Some(&stream_clone));
-            let v_clone = video.clone();
-            let on_loaded = Closure::<dyn Fn()>::new(move || {
-                let _ = v_clone.play();
-            });
-            video.set_onloadedmetadata(Some(on_loaded.as_ref().unchecked_ref()));
-            on_loaded.forget();
-
-            if let Ok(promise) = video.play() {
-                wasm_bindgen_futures::spawn_local(async move {
-                    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+            if video.ready_state() >= 2
+                && let Some(playing) = playback
+            {
+                playing.set(true);
+            }
+            if video.ready_state() >= 1 {
+                if let Ok(promise) = video.play() {
+                    wasm_bindgen_futures::spawn_local(async move {
+                        let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+                    });
+                }
+            } else {
+                let v_clone = video.clone();
+                let on_loaded = Closure::<dyn Fn()>::new(move || {
+                    if let Ok(promise) = v_clone.play() {
+                        wasm_bindgen_futures::spawn_local(async move {
+                            let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+                        });
+                    }
                 });
+                video.set_onloadedmetadata(Some(on_loaded.as_ref().unchecked_ref()));
+                *on_loaded_effect.borrow_mut() = Some(on_loaded);
             }
         }
     });
 
     on_cleanup(move || {
-        if let Some(video) = video_ref
-            .try_get()
-            .and_then(|n| n.dyn_into::<web_sys::HtmlVideoElement>().ok())
-        {
+        if let Some(video) = mounted_video_cleanup.borrow_mut().take() {
             let _ = video.pause();
             video.set_src_object(None);
             video.set_onloadedmetadata(None);
         }
+        *on_loaded_cleanup.borrow_mut() = None;
     });
 
     view! {
@@ -70,12 +193,130 @@ fn VideoTile(stream: web_sys::MediaStream, is_mirrored: bool) -> View {
             autoplay=true,
             playsinline=true,
             muted=true,
+            on:loadeddata=move |_| { if let Some(playing) = playback { playing.set(true); } },
+            on:canplay=move |_| { if let Some(playing) = playback { playing.set(true); } },
+            on:playing=move |_| { if let Some(playing) = playback { playing.set(true); } },
             class=classes(vec![
                 "video-tile-element".into(),
                 "participant-video-stream".into(),
                 ("mirrored", is_mirrored.into()).into(),
             ]),
         )
+    }
+}
+
+#[component(inline_props)]
+fn ScreenShareVideo(
+    sharer_id: gilvave_core::ids::UserId,
+    is_local: bool,
+    #[prop(!optional)] stream: Option<web_sys::MediaStream>,
+) -> View {
+    const SCREEN_PLAYBACK_TIMEOUT_MS: u32 = 12_000;
+    let voice_ctx = use_context::<VoiceContext>();
+    let user_profile = use_context::<UserProfileContext>();
+    let playing = create_signal(false);
+    let timed_out = create_signal(false);
+    let audio_ref = create_node_ref();
+    let mounted_audio: Rc<std::cell::RefCell<Option<web_sys::HtmlAudioElement>>> =
+        Rc::new(std::cell::RefCell::new(None));
+    let mounted_audio_effect = mounted_audio.clone();
+    let mounted_audio_cleanup = mounted_audio;
+
+    create_effect(move || {
+        timed_out.set(false);
+        if !playing.get() {
+            let timer =
+                gloo_timers::callback::Timeout::new(SCREEN_PLAYBACK_TIMEOUT_MS, move || {
+                    timed_out.set(true)
+                });
+            on_cleanup(move || drop(timer));
+        }
+    });
+
+    let remote_audio_stream = create_memo(move || {
+        if is_local {
+            None
+        } else {
+            voice_ctx
+                .remote_screen_audio_streams
+                .with(|map| map.get(&sharer_id).cloned())
+        }
+    });
+
+    create_effect(move || {
+        let stream_opt = remote_audio_stream.get_clone();
+        if let Some(audio_el) = audio_ref
+            .try_get()
+            .and_then(|n| n.dyn_into::<web_sys::HtmlAudioElement>().ok())
+        {
+            *mounted_audio_effect.borrow_mut() = Some(audio_el.clone());
+            if let Some(ref audio_stream) = stream_opt {
+                audio_el.set_src_object(Some(audio_stream));
+                let target_vol = if user_profile.is_deafened.get_untracked()
+                    || voice_ctx.is_screen_muted.get_untracked()
+                {
+                    0.0
+                } else {
+                    voice_ctx.screen_volume.get_untracked().clamp(0.0, 1.0)
+                };
+                audio_el.set_volume(target_vol);
+                audio_el.set_muted(target_vol == 0.0);
+                if let Ok(promise) = audio_el.play() {
+                    wasm_bindgen_futures::spawn_local(async move {
+                        let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+                    });
+                }
+            } else {
+                let _ = audio_el.pause();
+                audio_el.set_src_object(None);
+            }
+        }
+    });
+
+    create_effect(move || {
+        let target_vol = if user_profile.is_deafened.get() || voice_ctx.is_screen_muted.get() {
+            0.0
+        } else {
+            voice_ctx.screen_volume.get().clamp(0.0, 1.0)
+        };
+        if let Some(audio_el) = audio_ref
+            .try_get()
+            .and_then(|n| n.dyn_into::<web_sys::HtmlAudioElement>().ok())
+        {
+            audio_el.set_volume(target_vol);
+            audio_el.set_muted(target_vol == 0.0);
+        }
+    });
+
+    on_cleanup(move || {
+        if let Some(audio_el) = mounted_audio_cleanup.borrow_mut().take() {
+            let _ = audio_el.pause();
+            audio_el.set_src_object(None);
+        }
+    });
+
+    let video = stream
+        .map(|stream| view! { VideoTile(stream=stream, is_mirrored=false, playback=playing) });
+    view! {
+        div(class="screen-share-video-wrapper") {
+            (video)
+            audio(
+                r#ref=audio_ref,
+                autoplay=true,
+                style="display:none;position:fixed;pointer-events:none;",
+            )
+            (move || if playing.get() { view! {} } else {
+                view! {
+                    div(class="screen-share-placeholder", role="status") {
+                        (move || if timed_out.get() {
+                            "Видео не поступает. Попросите участника перезапустить демонстрацию."
+                        } else {
+                            "Подключение к трансляции…"
+                        })
+                    }
+                }
+            })
+        }
     }
 }
 
@@ -200,15 +441,33 @@ fn ParticipantCard(
 
     let on_card_click = move |_| {
         if is_filmstrip {
-            voice_ctx.pinned_user_id.set(Some(user_id));
+            let sharing = is_screen_sharing.get_untracked();
+            sycamore::reactive::batch(|| {
+                if sharing {
+                    voice_ctx.selected_screen_user_id.set(Some(user_id));
+                }
+                voice_ctx.pinned_user_id.set(Some(user_id));
+            });
         }
     };
 
     let on_toggle_pin = move |e: web_sys::MouseEvent| {
         e.stop_propagation();
-        voice_ctx
-            .pinned_user_id
-            .set(if is_pinned.get() { None } else { Some(user_id) });
+        let pinned = is_pinned.get_untracked();
+        let sharing = is_screen_sharing.get_untracked();
+        sycamore::reactive::batch(|| {
+            if pinned {
+                if voice_ctx.selected_screen_user_id.get_untracked() == Some(user_id) {
+                    voice_ctx.selected_screen_user_id.set(None);
+                }
+                voice_ctx.pinned_user_id.set(None);
+            } else {
+                if sharing {
+                    voice_ctx.selected_screen_user_id.set(Some(user_id));
+                }
+                voice_ctx.pinned_user_id.set(Some(user_id));
+            }
+        });
     };
 
     let on_toggle_fullscreen = move |e: web_sys::MouseEvent| {
@@ -236,7 +495,7 @@ fn ParticipantCard(
                         "tile-action-btn".into(),
                         ("active", is_pinned.into()).into(),
                     ]),
-                    title=if is_pinned.get() { "Открепить" } else { "Закрепить в центре" },
+                    title=move || if is_pinned.get() { "Открепить" } else { "Закрепить в центре" },
                     on:click=on_toggle_pin,
                 ) {
                     PinIcon()
@@ -440,6 +699,7 @@ where
 {
     let user_profile = use_context::<UserProfileContext>();
     let voice_ctx = use_context::<VoiceContext>();
+    let context_menu = use_context::<ContextMenuContext>();
     let screen_stage_ref = create_node_ref();
 
     let is_codec_menu_open = create_signal(false);
@@ -464,21 +724,68 @@ where
         }
     });
 
-    let screen_sharer = create_memo(move || {
+    // Speaking and mute updates must not remount a video that is already playing.
+    let active_screen_sharers = create_selector(move || {
+        let mut sharers: Vec<(
+            gilvave_core::ids::UserId,
+            String,
+            Option<web_sys::MediaStream>,
+            bool,
+        )> = Vec::new();
+        let me = user_profile.user_id.get();
+
         if voice_ctx.is_screen_sharing.get() {
-            let name = user_profile.username.get_clone();
-            let stream = voice_ctx.local_screen_stream.get_clone();
-            return Some((name, stream, true));
+            let my_id = me.unwrap_or_else(|| {
+                gilvave_core::ids::UserId::from(gilvave_core::uuid::Uuid::nil())
+            });
+            sharers.push((
+                my_id,
+                user_profile.username.get_clone(),
+                voice_ctx.local_screen_stream.get_clone(),
+                true,
+            ));
         }
-        for p in voice_ctx.participants.get_clone().iter() {
-            if p.is_screen_sharing {
-                let stream = voice_ctx
-                    .remote_screen_streams
-                    .with(|map| map.get(&p.user_id).cloned());
-                return Some((p.username.clone(), stream, false));
+
+        let participants = voice_ctx.participants.get_clone();
+        voice_ctx.remote_screen_streams.with(|streams| {
+            for p in &participants {
+                if Some(p.user_id) == me {
+                    continue;
+                }
+                let stream = streams.get(&p.user_id).cloned();
+                if p.is_screen_sharing || stream.is_some() {
+                    sharers.push((p.user_id, p.username.clone(), stream, false));
+                }
             }
+        });
+
+        sharers
+    });
+
+    let screen_sharer = create_selector(move || {
+        let sharers = active_screen_sharers.get_clone();
+        if sharers.is_empty() {
+            return None;
         }
-        None
+
+        if let Some(selected_uid) = voice_ctx.selected_screen_user_id.get()
+            && let Some(found) = sharers.iter().find(|(uid, _, _, _)| *uid == selected_uid)
+        {
+            return Some(found.clone());
+        }
+
+        if let Some(pinned_uid) = voice_ctx.pinned_user_id.get()
+            && let Some(found) = sharers.iter().find(|(uid, _, _, _)| *uid == pinned_uid)
+        {
+            return Some(found.clone());
+        }
+
+        sharers
+            .iter()
+            .find(|(_, _, stream, is_me)| !*is_me && stream.is_some())
+            .or_else(|| sharers.iter().find(|(_, _, _, is_me)| !*is_me))
+            .or_else(|| sharers.first())
+            .cloned()
     });
 
     let pinned_participant = create_memo(move || {
@@ -524,7 +831,6 @@ where
             .flatten()
         {
             let val = match codec {
-                VideoCodecPreference::Auto => "AUTO",
                 VideoCodecPreference::Vp8 => "VP8",
                 VideoCodecPreference::H264 => "H264",
                 VideoCodecPreference::Vp9 => "VP9",
@@ -532,9 +838,6 @@ where
             };
             let _ = storage.set_item("gilvave_video_codec", val);
         }
-        wasm_bindgen_futures::spawn_local(async move {
-            let _ = crate::voice::VoiceManager::set_codec_preference(codec).await;
-        });
     };
 
     let on_screen_fullscreen = move |_| {
@@ -545,30 +848,159 @@ where
         voice_ctx.is_focus_mode.update(|focus| *focus = !*focus);
     };
 
+    let open_stream_context_menu = move |e: web_sys::MouseEvent| {
+        e.prevent_default();
+        e.stop_propagation();
+
+        let audio_enabled = voice_ctx.is_screen_audio_enabled.get();
+        let stream_muted = voice_ctx.is_screen_muted.get();
+        let sharers = active_screen_sharers.get_clone();
+        let current_selected = screen_sharer.get_clone().map(|(uid, _, _, _)| uid);
+
+        let mut items = vec![
+            ContextMenuItem {
+                label: "Передавать звук системы".to_string(),
+                icon: if audio_enabled { "check" } else { "square" },
+                shortcut: None,
+                danger: false,
+                separator_above: false,
+                on_click: Rc::new(move || {
+                    let next = !audio_enabled;
+                    wasm_bindgen_futures::spawn_local(async move {
+                        if let Err(err) =
+                            crate::voice::VoiceManager::set_screen_audio_enabled(voice_ctx, next)
+                                .await
+                        {
+                            web_sys::console::error_1(
+                                &format!("[VoiceManager] Screen audio toggle error: {err}").into(),
+                            );
+                        }
+                    });
+                }),
+            },
+            ContextMenuItem {
+                label: if stream_muted {
+                    "Включить звук трансляции".to_string()
+                } else {
+                    "Выключить звук трансляции".to_string()
+                },
+                icon: if stream_muted { "volume" } else { "volume_off" },
+                shortcut: None,
+                danger: false,
+                separator_above: true,
+                on_click: Rc::new(move || {
+                    voice_ctx.is_screen_muted.update(|m| *m = !*m);
+                }),
+            },
+        ];
+
+        if sharers.len() > 1 {
+            for (idx, (uid, name, _, is_me)) in sharers.into_iter().enumerate() {
+                let is_current = current_selected == Some(uid);
+                let label = if is_me {
+                    format!("Смотреть: {name} (Вы)")
+                } else {
+                    format!("Смотреть: {name}")
+                };
+                items.push(ContextMenuItem {
+                    label,
+                    icon: if is_current { "check" } else { "screen" },
+                    shortcut: None,
+                    danger: false,
+                    separator_above: idx == 0,
+                    on_click: Rc::new(move || {
+                        voice_ctx.selected_screen_user_id.set(Some(uid));
+                        voice_ctx.pinned_user_id.set(Some(uid));
+                    }),
+                });
+            }
+        }
+
+        context_menu.show(e.client_x(), e.client_y(), items);
+    };
+
+    let has_screen_share = create_selector(move || screen_sharer.with(|s| s.is_some()));
+
     view! {
         div(class="voice-connected-room") {
             div(class="voice-stage-viewport") {
                 (move || {
-                    if let Some((sharer_name, screen_stream, _is_screen_me)) = screen_sharer.get_clone() {
+                    if has_screen_share.get() {
                         view! {
                             div(class="voice-theater-layout") {
-                                div(class="voice-screen-share-stage", r#ref=screen_stage_ref) {
+                                div(
+                                    class="voice-screen-share-stage",
+                                    r#ref=screen_stage_ref,
+                                    on:contextmenu=open_stream_context_menu,
+                                ) {
                                     div(class="screen-share-header") {
                                         div(class="screen-share-info") {
                                             ScreenShareIcon()
-                                            span(class="sharer-name") { (format!("{sharer_name} транслирует экран")) }
-                                            span(class="live-badge") { "В ЭФИРЕ" }
+                                            (move || {
+                                                if let Some((sharer_id, sharer_name, _, _)) =
+                                                    screen_sharer.get_clone()
+                                                {
+                                                    view! {
+                                                        span(class="sharer-name") { (format!("{sharer_name} транслирует экран")) }
+                                                        span(class="live-badge") { "В ЭФИРЕ" }
+                                                        (move || {
+                                                            if active_screen_sharers.with(|s| s.len() > 1) {
+                                                                view! {
+                                                                    div(class="screen-sharer-tabs", role="tablist", aria-label="Активные трансляции") {
+                                                                        (View::from(
+                                                                            active_screen_sharers
+                                                                                .get_clone()
+                                                                                .into_iter()
+                                                                                .map(|(uid, name, _, tab_is_me)| {
+                                                                                    let is_active = uid == sharer_id;
+                                                                                    let tab_label = if tab_is_me {
+                                                                                        format!("{name} (Вы)")
+                                                                                    } else {
+                                                                                        name
+                                                                                    };
+                                                                                    view! {
+                                                                                        button(
+                                                                                            r#type="button",
+                                                                                            class=classes(vec![
+                                                                                                "screen-sharer-tab".into(),
+                                                                                                ("active", is_active.into()).into(),
+                                                                                            ]),
+                                                                                            on:click=move |_| {
+                                                                                                sycamore::reactive::batch(|| {
+                                                                                                    voice_ctx.selected_screen_user_id.set(Some(uid));
+                                                                                                    voice_ctx.pinned_user_id.set(Some(uid));
+                                                                                                });
+                                                                                            },
+                                                                                        ) {
+                                                                                            (tab_label)
+                                                                                        }
+                                                                                    }
+                                                                                })
+                                                                                .collect::<Vec<_>>(),
+                                                                        ))
+                                                                    }
+                                                                }
+                                                            } else {
+                                                                view! {}
+                                                            }
+                                                        })
+                                                    }
+                                                } else {
+                                                    view! {}
+                                                }
+                                            })
                                         }
                                         div(class="screen-share-actions") {
+                                            ScreenVolumeControl()
                                             button(
                                                 class=classes(vec![
                                                     "theater-action-btn".into(),
                                                     ("active", voice_ctx.is_focus_mode.into()).into(),
                                                 ]),
-                                                title=if voice_ctx.is_focus_mode.get() { "Показать участников" } else { "Режим кинотеатра" },
+                                                title=move || if voice_ctx.is_focus_mode.get() { "Показать участников" } else { "Режим кинотеатра" },
                                                 on:click=on_toggle_focus_mode,
                                             ) {
-                                                span { (if voice_ctx.is_focus_mode.get() { "Сетка" } else { "Кинотеатр" }) }
+                                                span { (move || if voice_ctx.is_focus_mode.get() { "Сетка" } else { "Кинотеатр" }) }
                                             }
                                             button(
                                                 class="theater-action-btn",
@@ -579,26 +1011,27 @@ where
                                             }
                                         }
                                     }
-                                    div(class="screen-share-video-wrapper") {
-                                        (if let Some(stream) = screen_stream {
+                                    (move || {
+                                        if let Some((sharer_id, _, screen_stream, is_local)) =
+                                            screen_sharer.get_clone()
+                                        {
                                             view! {
-                                                VideoTile(stream=stream, is_mirrored=false)
+                                                ScreenShareVideo(
+                                                    sharer_id=sharer_id,
+                                                    is_local=is_local,
+                                                    stream=screen_stream,
+                                                )
                                             }
                                         } else {
-                                            view! {
-                                                div(class="screen-share-placeholder") {
-                                                    div(class="voice-connecting-spinner")
-                                                    span { "Подключение к трансляции..." }
-                                                }
-                                            }
-                                        })
-                                    }
+                                            view! {}
+                                        }
+                                    })
                                 }
 
                                 (if !voice_ctx.is_focus_mode.get() {
                                     view! {
                                         div(class="voice-filmstrip-strip") {
-                                            Indexed(
+                                            Keyed(
                                                 list=all_participants,
                                                 view=|p| view! {
                                                     ParticipantCard(
@@ -607,6 +1040,7 @@ where
                                                         is_filmstrip=true,
                                                     )
                                                 },
+                                                key=|p| p.user_id,
                                             )
                                         }
                                     }
@@ -630,7 +1064,7 @@ where
                                 (if has_remaining.get() {
                                     view! {
                                         div(class="voice-filmstrip-strip") {
-                                            Indexed(
+                                            Keyed(
                                                 list=remaining_participants,
                                                 view=|p| view! {
                                                     ParticipantCard(
@@ -639,6 +1073,7 @@ where
                                                         is_filmstrip=true,
                                                     )
                                                 },
+                                                key=|p| p.user_id,
                                             )
                                         }
                                     }
@@ -651,7 +1086,7 @@ where
                         let active_grid_class = grid_class.get();
                         view! {
                             div(class=active_grid_class) {
-                                Indexed(
+                                Keyed(
                                     list=all_participants,
                                     view=|p| view! {
                                         ParticipantCard(
@@ -660,6 +1095,7 @@ where
                                             is_filmstrip=false,
                                         )
                                     },
+                                    key=|p| p.user_id,
                                 )
                             }
                         }
@@ -743,7 +1179,12 @@ where
                         ("active", voice_ctx.is_screen_sharing.into()).into(),
                     ]),
                     on:click=on_toggle_screen,
-                    title=if voice_ctx.is_screen_sharing.get() { "Остановить демонстрацию" } else { "Демонстрация экрана" },
+                    on:contextmenu=open_stream_context_menu,
+                    title=if voice_ctx.is_screen_sharing.get() {
+                        "Остановить демонстрацию (ПКМ: звук системы)"
+                    } else {
+                        "Демонстрация экрана (ПКМ: звук системы)"
+                    },
                 ) {
                     (if voice_ctx.is_screen_sharing.get() {
                         view! { ScreenShareIcon() }
@@ -782,27 +1223,13 @@ where
                                 button(
                                     class=classes(vec![
                                         "codec-option".into(),
-                                        ("selected", (voice_ctx.video_codec_preference.get() == VideoCodecPreference::Auto).into()).into(),
-                                    ]),
-                                    on:click=move |_| set_codec(VideoCodecPreference::Auto),
-                                ) {
-                                    div(class="codec-option-header") {
-                                        span(class="codec-name") { "Авто (VP8)" }
-                                        span(class="codec-tag recommended") { "Рекомендуется" }
-                                    }
-                                    span(class="codec-details") { "Автоматический выбор оптимального кодека" }
-                                }
-
-                                button(
-                                    class=classes(vec![
-                                        "codec-option".into(),
                                         ("selected", (voice_ctx.video_codec_preference.get() == VideoCodecPreference::Vp8).into()).into(),
                                     ]),
                                     on:click=move |_| set_codec(VideoCodecPreference::Vp8),
                                 ) {
                                     div(class="codec-option-header") {
                                         span(class="codec-name") { "VP8" }
-                                        span(class="codec-tag") { "Базовый" }
+                                        span(class="codec-tag recommended") { "Рекомендуется" }
                                     }
                                     span(class="codec-details") { "Высокая совместимость со всеми браузерами" }
                                 }

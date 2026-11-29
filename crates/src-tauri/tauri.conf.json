@@ -16,8 +16,9 @@
       {
         "label": "main",
         "title": "Gilvave",
-        "width": 800,
-        "height": 600,
+        "width": 1280,
+        "height": 800,
+        "maximized": true,
         "decorations": false,
         "devtools": true,
         "additionalBrowserArgs": "--ignore-certificate-errors --autoplay-policy=no-user-gesture-required"

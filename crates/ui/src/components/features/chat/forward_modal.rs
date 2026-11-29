@@ -73,7 +73,9 @@ pub fn ForwardMessageModal() -> View {
                 channels_list.set(current_text);
             } else {
                 spawn_local_scoped(async move {
-                    if let Ok(chs) = Api::get_server_channels(srv_id).await {
+                    if let Ok(chs) = Api::get_server_channels(srv_id).await
+                        && selected_server_id.get_untracked() == Some(srv_id)
+                    {
                         let text_chs: Vec<_> = chs
                             .into_iter()
                             .filter(|c| c.r#type == ChannelType::TEXT)

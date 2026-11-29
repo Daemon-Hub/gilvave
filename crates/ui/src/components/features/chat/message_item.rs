@@ -58,6 +58,32 @@ fn visible_text_len(s: &str) -> usize {
     count
 }
 
+fn truncate_preserving_emoji_tags(s: &str, max_visible: usize) -> String {
+    let mut out = String::with_capacity(s.len().min(max_visible.saturating_mul(4)));
+    let mut visible = 0usize;
+    let mut rest = s;
+    while !rest.is_empty() && visible < max_visible {
+        if rest.starts_with("<e:")
+            && let Some(end) = rest.find('>')
+        {
+            let tag = &rest[..=end];
+            if tag.len() < 64 && !tag[3..].contains('<') && !tag[3..].contains('\n') {
+                out.push_str(tag);
+                rest = &rest[end + 1..];
+                visible += 1;
+                continue;
+            }
+        }
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        out.push(ch);
+        rest = &rest[ch.len_utf8()..];
+        visible += 1;
+    }
+    out
+}
+
 const TIME_FORMAT: &[time::format_description::FormatItem<'static>] =
     time::macros::format_description!("[hour]:[minute]");
 
@@ -215,10 +241,30 @@ pub fn MessageItem(
 
     let full_content = message_view.content.clone();
     let full_content_attr = full_content.clone();
-    let is_long = visible_text_len(&full_content) > MESSAGE_COLLAPSE_CHARS;
+    let (clean_full_text, parsed_attachments) =
+        crate::components::common::media::extract_message_media_and_text(&full_content);
+    let is_long = visible_text_len(&clean_full_text) > MESSAGE_COLLAPSE_CHARS;
     let truncated_content = if is_long {
-        let prefix: String = full_content.chars().take(MESSAGE_COLLAPSE_CHARS).collect();
-        format!("{prefix}…")
+        let prefix = truncate_preserving_emoji_tags(&clean_full_text, MESSAGE_COLLAPSE_CHARS);
+        let mut out = format!("{prefix}…");
+        for att in &parsed_attachments {
+            let md = match att {
+                crate::components::common::media::ParsedAttachment::Image { name, url }
+                | crate::components::common::media::ParsedAttachment::Video { name, url } => {
+                    format!("![{name}]({url})")
+                }
+                crate::components::common::media::ParsedAttachment::File { name, file_id, url } => {
+                    if let Some(fid) = file_id {
+                        format!("[{name}](file:{fid})")
+                    } else {
+                        format!("[{name}]({url})")
+                    }
+                }
+            };
+            out.push_str("\n\n");
+            out.push_str(&md);
+        }
+        out
     } else {
         String::new()
     };
@@ -241,21 +287,18 @@ pub fn MessageItem(
 
             let on_reply_click = move |_| {
                 #[cfg(target_arch = "wasm32")]
-                if let Some(window) = web_sys::window() {
-                    if let Some(doc) = window.document() {
-                        if let Ok(Some(el)) =
-                            doc.query_selector(&format!("[data-message-id='{}']", reply_id))
-                        {
-                            el.scroll_into_view_with_bool(false);
-                            let _ = el.set_attribute("data-highlight", "true");
-                            let el_clone = el.clone();
-                            wasm_bindgen_futures::spawn_local(async move {
-                                gloo_timers::future::sleep(core::time::Duration::from_millis(1500))
-                                    .await;
-                                let _ = el_clone.remove_attribute("data-highlight");
-                            });
-                        }
-                    }
+                if let Some(window) = web_sys::window()
+                    && let Some(doc) = window.document()
+                    && let Ok(Some(el)) =
+                        doc.query_selector(&format!("[data-message-id='{}']", reply_id))
+                {
+                    el.scroll_into_view_with_bool(false);
+                    let _ = el.set_attribute("data-highlight", "true");
+                    let el_clone = el.clone();
+                    wasm_bindgen_futures::spawn_local(async move {
+                        gloo_timers::future::sleep(core::time::Duration::from_millis(1500)).await;
+                        let _ = el_clone.remove_attribute("data-highlight");
+                    });
                 }
             };
 
@@ -372,12 +415,12 @@ pub fn MessageItem(
                 (header_node)
                 div(class="message-bubble", on:click=on_bubble_click) {
                     (move || {
-                        let default_pack = modal_context.emoji_pack.get_untracked();
-                        let (clean_text, attachments) = displayed_text.with(|text| {
+                        let default_pack = modal_context.emoji_pack.get();
+                        let (clean_text, _) = displayed_text.with(|text| {
                             crate::components::common::media::extract_message_media_and_text(text)
                         });
 
-                        let text_node = if !clean_text.is_empty() {
+                        if !clean_text.is_empty() {
                             let html_str = render_chat_markdown(&clean_text, default_pack);
                             let el = sycamore::web::tags::div()
                                 .class("message-markdown-content")
@@ -385,9 +428,13 @@ pub fn MessageItem(
                             View::from(el)
                         } else {
                             view! {}
-                        };
-
-                        let attachments_node = if !attachments.is_empty() {
+                        }
+                    })
+                    ({
+                        let (_, attachments) = crate::components::common::media::extract_message_media_and_text(
+                            &message_view.content,
+                        );
+                        if !attachments.is_empty() {
                             view! {
                                 super::attachments::MessageAttachmentsView(
                                     attachments=attachments,
@@ -398,11 +445,6 @@ pub fn MessageItem(
                             }
                         } else {
                             view! {}
-                        };
-
-                        view! {
-                            (text_node)
-                            (attachments_node)
                         }
                     })
                     (if is_long {

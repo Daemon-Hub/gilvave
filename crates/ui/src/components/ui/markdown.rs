@@ -1,4 +1,5 @@
-use pulldown_cmark::{Options, Parser, html};
+use gilvave_core::files::is_safe_url;
+use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, html};
 use std::borrow::Cow;
 use sycamore::prelude::*;
 use sycamore::web::tags::div;
@@ -6,17 +7,78 @@ use sycamore::web::{GlobalProps, HtmlGlobalAttributes};
 
 use crate::components::common::{EmojiPack, emoji_to_pack_url};
 
-/// Рендеринг базового Markdown (для модальных окон, настроек и справок)
-pub fn render_markdown(md: &str) -> String {
+fn escape_html_attr(raw: &str) -> String {
+    let mut escaped = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            c => escaped.push(c),
+        }
+    }
+    escaped
+}
+
+fn sanitize_markdown_events<'a>(parser: Parser<'a>) -> impl Iterator<Item = Event<'a>> {
+    parser.map(|event| match event {
+        Event::Html(raw) | Event::InlineHtml(raw) => Event::Text(raw),
+        Event::Start(Tag::Link {
+            link_type,
+            dest_url,
+            title,
+            id,
+        }) => {
+            let safe_dest = if is_safe_url(&dest_url, false) {
+                dest_url
+            } else {
+                CowStr::Borrowed("#")
+            };
+            Event::Start(Tag::Link {
+                link_type,
+                dest_url: safe_dest,
+                title,
+                id,
+            })
+        }
+        Event::Start(Tag::Image {
+            link_type,
+            dest_url,
+            title,
+            id,
+        }) => {
+            let safe_dest = if is_safe_url(&dest_url, true) {
+                dest_url
+            } else {
+                CowStr::Borrowed("")
+            };
+            Event::Start(Tag::Image {
+                link_type,
+                dest_url: safe_dest,
+                title,
+                id,
+            })
+        }
+        other => other,
+    })
+}
+
+fn markdown_options() -> Options {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_TASKLISTS);
     options.insert(Options::ENABLE_HEADING_ATTRIBUTES);
+    options
+}
 
-    let parser = Parser::new_ext(md, options);
+/// Рендеринг базового Markdown с санитизацией HTML и URL (для модальных окон, настроек и справок)
+pub fn render_markdown(md: &str) -> String {
+    let parser = Parser::new_ext(md, markdown_options());
     let mut html_output = String::new();
-    html::push_html(&mut html_output, parser);
+    html::push_html(&mut html_output, sanitize_markdown_events(parser));
     html_output
 }
 
@@ -114,15 +176,21 @@ fn postprocess_chat_html(raw_html: &str, default_pack: EmojiPack) -> String {
             let inner = &remaining[6..end_idx];
             if let Some((pack_str, emoji_str)) = inner.split_once(':')
                 && let Some(pack) = EmojiPack::try_from_id(pack_str)
+                && !emoji_str.is_empty()
+                && emoji_str.len() <= 32
+                && !emoji_str.contains(['<', '>', '"', '\'', '&'])
             {
                 let name = emojis::get(emoji_str)
                     .map(|e| e.name())
                     .unwrap_or(emoji_str);
                 let url = emoji_to_pack_url(emoji_str, pack);
+                let safe_url = escape_html_attr(&url);
+                let safe_alt = escape_html_attr(emoji_str);
+                let safe_name = escape_html_attr(name);
                 use std::fmt::Write;
                 let _ = write!(
                     out,
-                    r#"<img class="chat-inline-emoji" src="{url}" alt="{emoji_str}" title="{name}" draggable="false" loading="lazy" />"#
+                    r#"<img class="chat-inline-emoji" src="{safe_url}" alt="{safe_alt}" title="{safe_name}" draggable="false" loading="lazy" />"#
                 );
                 remaining = &remaining[end_idx + 4..];
                 continue;
@@ -180,10 +248,13 @@ fn postprocess_chat_html(raw_html: &str, default_pack: EmojiPack) -> String {
                 let emoji_str = emoji.as_str();
                 let url = emoji_to_pack_url(emoji_str, default_pack);
                 let name = emoji.name();
+                let safe_url = escape_html_attr(&url);
+                let safe_alt = escape_html_attr(emoji_str);
+                let safe_name = escape_html_attr(name);
                 use std::fmt::Write;
                 let _ = write!(
                     out,
-                    r#"<img class="chat-inline-emoji" src="{url}" alt="{emoji_str}" title="{name}" draggable="false" loading="lazy" />"#
+                    r#"<img class="chat-inline-emoji" src="{safe_url}" alt="{safe_alt}" title="{safe_name}" draggable="false" loading="lazy" />"#
                 );
                 remaining = &remaining[len..];
                 continue;
@@ -197,19 +268,12 @@ fn postprocess_chat_html(raw_html: &str, default_pack: EmojiPack) -> String {
     out
 }
 
-/// Рендеринг Markdown сообщения с поддержкой ссылок и эмодзи
+/// Рендеринг Markdown сообщения с санитизацией HTML/URL, поддержкой ссылок и эмодзи
 pub fn render_chat_markdown(md: &str, default_pack: EmojiPack) -> String {
     let preprocessed = preprocess_chat_markdown(md);
-
-    let mut options = Options::empty();
-    options.insert(Options::ENABLE_TABLES);
-    options.insert(Options::ENABLE_STRIKETHROUGH);
-    options.insert(Options::ENABLE_TASKLISTS);
-    options.insert(Options::ENABLE_HEADING_ATTRIBUTES);
-
-    let parser = Parser::new_ext(&preprocessed, options);
+    let parser = Parser::new_ext(&preprocessed, markdown_options());
     let mut html_raw = String::new();
-    html::push_html(&mut html_raw, parser);
+    html::push_html(&mut html_raw, sanitize_markdown_events(parser));
 
     postprocess_chat_html(&html_raw, default_pack)
 }
@@ -283,5 +347,32 @@ mod tests {
         assert!(html.contains("href=\"https://gilvave.com\""));
         assert!(html.contains("target=\"_blank\""));
         assert!(html.contains("rel=\"noopener noreferrer\""));
+    }
+
+    #[test]
+    fn test_render_markdown_blocks_xss_vectors() {
+        let script_html = render_chat_markdown("<script>alert(1)</script>", EmojiPack::Fluent3D);
+        assert!(!script_html.contains("<script>"));
+        assert!(script_html.contains("&lt;script&gt;"));
+
+        let onerror_html =
+            render_chat_markdown(r#"<img src=x onerror="alert(1)">"#, EmojiPack::Fluent3D);
+        assert!(!onerror_html.contains("<img"));
+        assert!(onerror_html.contains("&lt;img"));
+
+        let js_link = render_chat_markdown("[click](javascript:alert(1))", EmojiPack::Fluent3D);
+        assert!(!js_link.contains("javascript:"));
+        assert!(js_link.contains("href=\"#\""));
+
+        let attr_break =
+            render_chat_markdown("<e:apple:\" onerror=\"alert(1)>", EmojiPack::Fluent3D);
+        assert!(!attr_break.contains("<img"));
+        assert!(attr_break.contains("&lt;e:apple:"));
+
+        let link_attr = render_chat_markdown(
+            "[x](https://example.com/?q=\"onclick=\"alert(1))",
+            EmojiPack::Fluent3D,
+        );
+        assert!(!link_attr.contains("onclick=\"alert"));
     }
 }

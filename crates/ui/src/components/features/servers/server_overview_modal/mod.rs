@@ -302,7 +302,7 @@ pub fn ServerOverviewModal() -> View {
                     } else {
                         view! {
                             div(class="server-overview-grid") {
-                                Indexed(
+                                Keyed(
                                     list=filtered_servers,
                                     view=move |server| {
                                         let s_id = server.id;
@@ -319,6 +319,7 @@ pub fn ServerOverviewModal() -> View {
                                             )
                                         }
                                     },
+                                    key=|s| s.id,
                                 )
 
                                 AddServerTile(on_click=open_contextual_add_modal)

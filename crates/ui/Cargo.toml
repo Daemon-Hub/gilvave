@@ -1,8 +1,12 @@
 [package]
 name = "gilvave-ui"
 version.workspace = true
+rust-version.workspace = true
 description.workspace = true
 edition.workspace = true
+
+[lints]
+workspace = true
 
 [dependencies]
 console_error_panic_hook = "0.1.7"
@@ -14,7 +18,7 @@ pulldown-cmark = { version = "0.13.6", default-features = false, features = [
     "html",
 ] }
 sycamore = { version = "0.9.4", features = ["suspense"] }
-tauri-sys = { git = "https://github.com/JonasKruckenberg/tauri-sys", features = [
+tauri-sys = { git = "https://github.com/JonasKruckenberg/tauri-sys", rev = "e1a4d049def58d8c544f01a2be0c0849a55025ef", features = [
     "app",
     "core",
     "event",

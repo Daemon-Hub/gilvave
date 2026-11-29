@@ -1,12 +1,11 @@
 //! Server and channel caching, retrieval, and synchronization with SQLite.
 
+use super::parse_uuid_col;
 use gilvave_core::{
     dto::servers::{ChannelType, ChannelView, ServerSmallPart},
     ids::{ChannelId, ServerId},
     uuid::Uuid,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use rayon::prelude::*;
 use rusqlite::{Connection, params};
 use std::collections::HashSet;
 
@@ -21,14 +20,21 @@ pub fn get_cached_servers(conn: &Connection) -> rusqlite::Result<Vec<ServerSmall
         let is_owner_num: i64 = row.get(3)?;
 
         Ok(ServerSmallPart {
-            id: ServerId(Uuid::parse_str(&id_str).unwrap_or_default()),
+            id: parse_uuid_col(&id_str, 0)?,
             name,
             icon_url,
             is_owner: is_owner_num != 0,
         })
     })?;
 
-    Ok(rows.filter_map(Result::ok).collect())
+    let mut out = Vec::new();
+    for res in rows {
+        match res {
+            Ok(s) => out.push(s),
+            Err(err) => tracing::warn!(?err, "Skipping corrupted cached server row"),
+        }
+    }
+    Ok(out)
 }
 
 pub fn sync_cached_servers(
@@ -38,6 +44,7 @@ pub fn sync_cached_servers(
     let tx = conn.transaction()?;
 
     for (pos, s) in servers.iter().enumerate() {
+        let pos_i64 = i64::try_from(pos).unwrap_or(i64::MAX);
         tx.execute(
             "INSERT INTO servers (id, name, icon_url, is_owner, position) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(id) DO UPDATE SET
@@ -49,28 +56,30 @@ pub fn sync_cached_servers(
                 s.id.to_string(),
                 s.name,
                 s.icon_url,
-                if s.is_owner { 1 } else { 0 },
-                pos as i64,
+                i64::from(s.is_owner),
+                pos_i64,
             ],
         )?;
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    let server_id_set: HashSet<ServerId> = servers.par_iter().map(|s| s.id).collect();
-    #[cfg(target_arch = "wasm32")]
     let server_id_set: HashSet<ServerId> = servers.iter().map(|s| s.id).collect();
 
-    let mut stmt = tx.prepare("SELECT id FROM servers")?;
-    let all_ids: Vec<String> = stmt
-        .query_map([], |r| r.get(0))?
-        .filter_map(Result::ok)
-        .collect();
-    drop(stmt);
+    let all_ids: Vec<String> = {
+        let mut stmt = tx.prepare("SELECT id FROM servers")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
 
     for old_id_str in all_ids {
-        let old_id = ServerId(Uuid::parse_str(&old_id_str).unwrap_or_default());
-        if !server_id_set.contains(&old_id) {
-            tx.execute("DELETE FROM servers WHERE id = ?1", params![old_id_str])?;
+        match Uuid::parse_str(&old_id_str) {
+            Ok(uuid) if !server_id_set.contains(&ServerId(uuid)) => {
+                tx.execute("DELETE FROM servers WHERE id = ?1", params![old_id_str])?;
+            }
+            Ok(_) => {}
+            Err(err) => {
+                tracing::warn!(%old_id_str, ?err, "Removing cached server with invalid UUID");
+                tx.execute("DELETE FROM servers WHERE id = ?1", params![old_id_str])?;
+            }
         }
     }
 
@@ -93,18 +102,26 @@ pub fn get_cached_channels(
 
         let r#type = match type_str.as_bytes() {
             b"VOICE" | b"voice" => ChannelType::VOICE,
+            b"DIRECT" | b"direct" => ChannelType::DIRECT,
             _ => ChannelType::TEXT,
         };
 
         Ok(ChannelView {
-            id: ChannelId(Uuid::parse_str(&id_str).unwrap_or_default()),
+            id: parse_uuid_col(&id_str, 0)?,
             name,
             r#type,
             position,
         })
     })?;
 
-    Ok(rows.filter_map(Result::ok).collect())
+    let mut out = Vec::new();
+    for res in rows {
+        match res {
+            Ok(ch) => out.push(ch),
+            Err(err) => tracing::warn!(?err, "Skipping corrupted cached channel row"),
+        }
+    }
+    Ok(out)
 }
 
 pub fn sync_cached_channels(
@@ -118,6 +135,7 @@ pub fn sync_cached_channels(
         let type_str = match ch.r#type {
             ChannelType::TEXT => "TEXT",
             ChannelType::VOICE => "VOICE",
+            ChannelType::DIRECT => "DIRECT",
         };
 
         tx.execute(
@@ -136,22 +154,24 @@ pub fn sync_cached_channels(
         )?;
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    let ch_id_set: HashSet<ChannelId> = channels.par_iter().map(|c| c.id).collect();
-    #[cfg(target_arch = "wasm32")]
     let ch_id_set: HashSet<ChannelId> = channels.iter().map(|c| c.id).collect();
 
-    let mut stmt = tx.prepare("SELECT id FROM channels WHERE server_id = ?1")?;
-    let all_ids: Vec<String> = stmt
-        .query_map(params![server_id.to_string()], |r| r.get(0))?
-        .filter_map(Result::ok)
-        .collect();
-    drop(stmt);
+    let all_ids: Vec<String> = {
+        let mut stmt = tx.prepare("SELECT id FROM channels WHERE server_id = ?1")?;
+        let rows = stmt.query_map(params![server_id.to_string()], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
 
     for old_id_str in all_ids {
-        let old_id = ChannelId(Uuid::parse_str(&old_id_str).unwrap_or_default());
-        if !ch_id_set.contains(&old_id) {
-            tx.execute("DELETE FROM channels WHERE id = ?1", params![old_id_str])?;
+        match Uuid::parse_str(&old_id_str) {
+            Ok(uuid) if !ch_id_set.contains(&ChannelId(uuid)) => {
+                tx.execute("DELETE FROM channels WHERE id = ?1", params![old_id_str])?;
+            }
+            Ok(_) => {}
+            Err(err) => {
+                tracing::warn!(%old_id_str, ?err, "Removing cached channel with invalid UUID");
+                tx.execute("DELETE FROM channels WHERE id = ?1", params![old_id_str])?;
+            }
         }
     }
 

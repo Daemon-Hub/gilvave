@@ -40,7 +40,7 @@
     font-size: $font-size-xxs;
     padding: 2px 24px 2px 8px;
     cursor: pointer;
-    outline: none;
+    @include focus-visible-ring;
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%23b9bbbe'/%3E%3C/svg%3E");
     background-repeat: no-repeat;
     background-position: right 6px center;
@@ -81,7 +81,7 @@
     color: $color-text-member;
     -webkit-app-region: no-drag;
     user-select: none;
-    outline: none;
+    @include focus-visible-ring;
     transition: background 0.1s ease, color 0.1s ease;
 
     svg {

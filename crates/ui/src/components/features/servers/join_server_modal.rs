@@ -190,9 +190,10 @@ pub(super) fn JoinServerModal(
                     } else {
                         view! {
                             div(class="join-modal-grid") {
-                                Indexed(
+                                Keyed(
                                     list=filtered_servers,
                                     view=move |server| server_card(server, context.expanded_id),
+                                    key=|s| s.id,
                                 )
                             }
                         }

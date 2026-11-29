@@ -1,7 +1,7 @@
 //! Enriched message presentation logic (grouping, date dividers, avatars, unread markers).
 
 use gilvave_core::{
-    dto::{messages::MessageView, servers::MemberView},
+    dto::{messages::MessageView, servers::MemberView, users::friends::FriendView},
     ids::MessageId,
 };
 
@@ -29,6 +29,7 @@ pub fn hash_str(s: &str) -> u64 {
 pub fn compute_enriched_messages(
     msgs: &[MessageView],
     members: &[MemberView],
+    friends: &[FriendView],
     my_username: &str,
     my_avatar: &str,
     cur_unread_marker: Option<MessageId>,
@@ -40,12 +41,19 @@ pub fn compute_enriched_messages(
         local_dts.push(m.created_at.to_offset(local_offset));
     }
 
-    let mut avatar_by_username = std::collections::HashMap::with_capacity(members.len());
-    let mut avatar_by_id = std::collections::HashMap::with_capacity(members.len());
+    let mut avatar_by_username =
+        std::collections::HashMap::with_capacity(members.len() + friends.len());
+    let mut avatar_by_id = std::collections::HashMap::with_capacity(members.len() + friends.len());
     for mem in members.iter() {
         if !mem.avatar.is_empty() {
             avatar_by_username.insert(mem.username.as_str(), mem.avatar.as_str());
             avatar_by_id.insert(mem.user_id, mem.avatar.as_str());
+        }
+    }
+    for f in friends.iter() {
+        if !f.avatar.is_empty() {
+            avatar_by_username.insert(f.username.as_str(), f.avatar.as_str());
+            avatar_by_id.insert(f.id, f.avatar.as_str());
         }
     }
 

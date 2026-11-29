@@ -50,6 +50,7 @@ pub fn CreateChannelModal() -> View {
                     ChannelType::VOICE => {
                         channel_context.voice.update(|list| list.push(new_channel));
                     }
+                    ChannelType::DIRECT => {}
                 }
             }
             modal_context.is_create_channel_open.set(false);

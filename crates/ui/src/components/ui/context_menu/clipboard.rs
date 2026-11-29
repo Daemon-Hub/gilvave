@@ -15,14 +15,21 @@ pub fn copy_to_clipboard(text: &str) {
 
 pub fn get_window_selection_text() -> String {
     #[cfg(target_arch = "wasm32")]
-    if let Some(window) = web_sys::window() {
-        if let Ok(Some(selection)) = window.get_selection() {
-            let js_str = selection.to_string();
-            let text = String::from(js_str);
-            return text.trim().to_string();
-        }
+    if let Some(window) = web_sys::window()
+        && let Ok(Some(selection)) = window.get_selection()
+    {
+        let js_str = selection.to_string();
+        let text = String::from(js_str);
+        return text.trim().to_string();
     }
     String::new()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn dispatch_input_event(target: &web_sys::EventTarget) {
+    if let Ok(evt) = web_sys::Event::new("input") {
+        let _ = target.dispatch_event(&evt);
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -53,7 +60,7 @@ pub fn paste_into_target_element(
         input.set_value(&new_val);
         let new_pos = (start_clamped + text.len()) as u32;
         let _ = input.set_selection_range(new_pos, new_pos);
-        let _ = input.dispatch_event(&web_sys::Event::new("input").unwrap());
+        dispatch_input_event(input.as_ref());
     } else if let Ok(textarea) = el.clone().dyn_into::<web_sys::HtmlTextAreaElement>() {
         let val = textarea.value();
         let start = textarea
@@ -75,7 +82,7 @@ pub fn paste_into_target_element(
         textarea.set_value(&new_val);
         let new_pos = (start_clamped + text.len()) as u32;
         let _ = textarea.set_selection_range(new_pos, new_pos);
-        let _ = textarea.dispatch_event(&web_sys::Event::new("input").unwrap());
+        dispatch_input_event(textarea.as_ref());
     } else {
         let target_editor = el
             .closest("[contenteditable='true']")
@@ -93,7 +100,7 @@ pub fn paste_into_target_element(
         if let Some(m_ctx) = modal_ctx {
             m_ctx.draft_message.set(serialized);
         }
-        let _ = target_editor.dispatch_event(&web_sys::Event::new("input").unwrap());
+        dispatch_input_event(target_editor.as_ref());
     }
 }
 
@@ -123,7 +130,7 @@ pub fn cut_from_target_element(el: &web_sys::Element, modal_ctx: Option<&UiModal
             }
             input.set_value(&new_val);
             let _ = input.set_selection_range(start as u32, start as u32);
-            let _ = input.dispatch_event(&web_sys::Event::new("input").unwrap());
+            dispatch_input_event(input.as_ref());
         }
     } else if let Ok(textarea) = el.clone().dyn_into::<web_sys::HtmlTextAreaElement>() {
         let val = textarea.value();
@@ -139,16 +146,16 @@ pub fn cut_from_target_element(el: &web_sys::Element, modal_ctx: Option<&UiModal
             }
             textarea.set_value(&new_val);
             let _ = textarea.set_selection_range(start as u32, start as u32);
-            let _ = textarea.dispatch_event(&web_sys::Event::new("input").unwrap());
+            dispatch_input_event(textarea.as_ref());
         }
     } else {
         let sel_text = get_window_selection_text();
         if !sel_text.is_empty() {
             copy_to_clipboard(&sel_text);
-            if let Some(window) = web_sys::window() {
-                if let Ok(Some(selection)) = window.get_selection() {
-                    let _ = selection.delete_from_document();
-                }
+            if let Some(window) = web_sys::window()
+                && let Ok(Some(selection)) = window.get_selection()
+            {
+                let _ = selection.delete_from_document();
             }
             let target_editor = el
                 .closest("[contenteditable='true']")
@@ -165,7 +172,7 @@ pub fn cut_from_target_element(el: &web_sys::Element, modal_ctx: Option<&UiModal
             if let Some(m_ctx) = modal_ctx {
                 m_ctx.draft_message.set(serialized);
             }
-            let _ = target_editor.dispatch_event(&web_sys::Event::new("input").unwrap());
+            dispatch_input_event(target_editor.as_ref());
         }
     }
 }
@@ -178,19 +185,19 @@ pub fn cut_from_target_element(_el: &web_sys::Element, _modal_ctx: Option<&UiMod
 pub fn select_all_in_target_element(el: &web_sys::Element) {
     use wasm_bindgen::JsCast;
     if let Ok(input) = el.clone().dyn_into::<web_sys::HtmlInputElement>() {
-        let _ = input.select();
+        input.select();
     } else if let Ok(textarea) = el.clone().dyn_into::<web_sys::HtmlTextAreaElement>() {
-        let _ = textarea.select();
+        textarea.select();
     } else {
         let target_editor = el
             .closest("[contenteditable='true']")
             .ok()
             .flatten()
             .unwrap_or_else(|| el.clone());
-        if let Some(window) = web_sys::window() {
-            if let Ok(Some(selection)) = window.get_selection() {
-                let _ = selection.select_all_children(&target_editor);
-            }
+        if let Some(window) = web_sys::window()
+            && let Ok(Some(selection)) = window.get_selection()
+        {
+            let _ = selection.select_all_children(&target_editor);
         }
     }
 }

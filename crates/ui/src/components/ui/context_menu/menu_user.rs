@@ -55,7 +55,7 @@ pub(crate) fn build_user_menu(
                 on_click: Rc::new(move || {
                     #[cfg(target_arch = "wasm32")]
                     {
-                        let m_ctx = m_ctx_clone.clone();
+                        let m_ctx = m_ctx_clone;
                         let target_display = if !name_clone.is_empty() {
                             format!("@{name_clone}")
                         } else {
@@ -129,13 +129,13 @@ pub(crate) fn build_user_menu(
                 on_click: Rc::new(move || {
                     #[cfg(target_arch = "wasm32")]
                     {
-                        let m_ctx = m_ctx_clone.clone();
+                        let m_ctx = m_ctx_clone;
                         let target_display = if !name_clone.is_empty() {
                             format!("@{name_clone}")
                         } else {
                             "пользователь".to_string()
                         };
-                        let u_ctx_clone = u_ctx_clone.clone();
+                        let u_ctx_clone = u_ctx_clone;
                         wasm_bindgen_futures::spawn_local(async move {
                             match crate::http::api::Api::remove_friend(target_uid).await {
                                 Ok(()) => {

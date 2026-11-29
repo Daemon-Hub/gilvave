@@ -24,19 +24,33 @@ fn cookie_get(name: &str) -> String {
     String::new()
 }
 
-/// Записывает cookie через `document.cookie`.
+fn is_valid_cookie_value(value: &str) -> bool {
+    value.bytes().all(|b| b >= 0x20 && b != 0x7F && b != b';')
+}
+
+/// Записывает cookie через `document.cookie` с санитизацией и флагом `Secure` на HTTPS.
 fn cookie_set(name: &str, value: &str) {
-    let doc = match web_sys::window()
-        .and_then(|w| w.document())
+    if !is_valid_cookie_value(value) {
+        return;
+    }
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Some(doc) = window
+        .document()
         .and_then(|d| d.dyn_into::<web_sys::HtmlDocument>().ok())
-    {
-        Some(d) => d,
-        None => return,
+    else {
+        return;
+    };
+    let secure_attr = if doc.url().is_ok_and(|u| u.starts_with("https://")) {
+        "; Secure"
+    } else {
+        ""
     };
     let cookie_str = if value.is_empty() {
-        format!("{name}=; path=/; Max-Age=0; SameSite=Strict")
+        format!("{name}=; path=/; Max-Age=0; SameSite=Strict{secure_attr}")
     } else {
-        format!("{name}={value}; path=/; SameSite=Strict")
+        format!("{name}={value}; path=/; SameSite=Strict{secure_attr}")
     };
     let _ = doc.set_cookie(&cookie_str);
 }

@@ -107,11 +107,6 @@ pub fn ServerSettingsModal() -> View {
         modal_context.is_server_settings_open.set(false);
     };
 
-    let handle_leave = move |_| {
-        server_context.current.set(None);
-        modal_context.is_server_settings_open.set(false);
-    };
-
     view! {
         div(
             class="server-modal-overlay",
@@ -214,10 +209,6 @@ pub fn ServerSettingsModal() -> View {
                                 )
                             }
                         }
-                    }
-
-                    div(class="server-settings-danger") {
-                        button(class="danger-btn", on:click=handle_leave) { "Покинуть сервер" }
                     }
 
                     div(class="create-form-actions modal-footer-buttons") {

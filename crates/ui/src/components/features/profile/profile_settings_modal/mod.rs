@@ -12,13 +12,16 @@ use self::profile_tab::ProfileTab;
 use self::security_tab::SecurityTab;
 use self::system_tab::SystemTab;
 use crate::components::common::{
-    ActiveScreen, ScreenWrapper, UiModalContext, UserProfileContext, classes,
+    ActiveScreen, ChannelContext, CreateServerContext, ScreenWrapper, ServerContext,
+    UiModalContext, UserProfileContext, VoiceConnectionStatus, VoiceContext, classes,
 };
 use crate::components::features::profile::sessions_tab::SessionsTab;
 use crate::components::ui::icons::{
     CloseSmallIcon, GearIcon, LockIcon, LogOutIcon, MonitorIcon, PaletteIcon, UserIcon,
 };
+use crate::gateway::service::WsService;
 use crate::http::api::Api;
+use crate::voice::VoiceManager;
 use gilvave_core::dto::users::profile::UpdateProfileInfo;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -35,31 +38,29 @@ pub fn ProfileSettingsModal() -> View {
     let screen_wrapper = use_context::<ScreenWrapper>();
     let user_profile = use_context::<UserProfileContext>();
     let modal_context = use_context::<UiModalContext>();
+    let server_context = use_context::<ServerContext>();
+    let channel_context = use_context::<ChannelContext>();
+    let voice_context = use_context::<VoiceContext>();
+    let create_server_context = use_context::<CreateServerContext>();
 
     let active_tab = create_signal(SettingsTab::Profile);
     let show_logout_confirm = create_signal(false);
+    let is_logging_out = create_signal(false);
 
     let name_input = create_signal(String::new());
     let avatar_input = create_signal(String::new());
     let banner_input = create_signal(String::new());
     let bio_input = create_signal(String::new());
 
-    let old_password = create_signal(String::new());
-    let new_password = create_signal(String::new());
-    let confirm_password = create_signal(String::new());
-    let password_msg = create_signal(String::new());
-
     let theme_status_msg = create_signal(String::new());
     let theme_status_is_error = create_signal(false);
 
-    // Sync from user_profile when modal opens
     create_effect(move || {
         if modal_context.is_profile_settings_open.get() {
             name_input.set(user_profile.username.get_clone());
             avatar_input.set(user_profile.avatar.get_clone());
             banner_input.set(user_profile.banner.get_clone());
             bio_input.set(user_profile.bio.get_clone());
-            password_msg.set(String::new());
             theme_status_msg.set(String::new());
         }
     });
@@ -128,29 +129,87 @@ pub fn ProfileSettingsModal() -> View {
         });
     };
 
-    let handle_change_password = move || {
-        if new_password.with(|p| p.len() < 6) {
-            password_msg.set("Пароль должен быть не менее 6 символов".to_string());
-            return;
-        }
-        if new_password.with(|np| confirm_password.with(|cp| np != cp)) {
-            password_msg.set("Пароли не совпадают".to_string());
-            return;
-        }
-        password_msg.set("Пароль успешно обновлён!".to_string());
-        old_password.set(String::new());
-        new_password.set(String::new());
-        confirm_password.set(String::new());
-    };
-
     let handle_logout = move || {
         show_logout_confirm.set(true);
     };
 
     let confirm_logout = move || {
-        show_logout_confirm.set(false);
-        modal_context.is_profile_settings_open.set(false);
-        screen_wrapper.set(ActiveScreen::Login);
+        if is_logging_out.get_untracked() {
+            return;
+        }
+        is_logging_out.set(true);
+
+        spawn_local_scoped(async move {
+            let uid = user_profile.user_id.get_untracked();
+            VoiceManager::disconnect(voice_context, uid).await;
+            WsService::stop_and_reset().await;
+            let _ = Api::logout().await;
+
+            if let Some(storage) = web_sys::window()
+                .and_then(|w| w.local_storage().ok())
+                .flatten()
+            {
+                for key in [
+                    "gilvave_cached_user_id",
+                    "gilvave_cached_username",
+                    "gilvave_cached_avatar",
+                    "gilvave_cached_bio",
+                ] {
+                    let _ = storage.remove_item(key);
+                }
+            }
+
+            user_profile.user_id.set(None);
+            user_profile.username.set(String::new());
+            user_profile.avatar.set(String::new());
+            user_profile.banner.set(String::new());
+            user_profile.bio.set(String::new());
+            user_profile.friends.set(Vec::new());
+
+            server_context.current.set(None);
+            server_context.list.set(Vec::new());
+            server_context.members.set(Vec::new());
+            server_context
+                .online_users
+                .set(std::collections::HashSet::new());
+
+            channel_context.current.set(None);
+            channel_context.text.set(Vec::new());
+            channel_context.voice.set(Vec::new());
+            channel_context.messages.set(Vec::new());
+            channel_context.is_direct_exists.set(None);
+
+            voice_context
+                .connection_status
+                .set(VoiceConnectionStatus::Disconnected);
+            voice_context.current_channel_id.set(None);
+            voice_context
+                .channel_participants
+                .set(std::collections::HashMap::new());
+
+            modal_context.replying_to.set(None);
+            modal_context.editing_message.set(None);
+            modal_context.forwarding_message.set(None);
+            modal_context.draft_message.set(String::new());
+            modal_context.pending_attachments.update(|list| {
+                for a in list.drain(..) {
+                    a.revoke();
+                }
+            });
+            modal_context.pending_deleted_file_ids.set(Vec::new());
+            modal_context.selected_dm_name.set(None);
+            modal_context.is_profile_settings_open.set(false);
+            modal_context.is_server_settings_open.set(false);
+            modal_context.is_create_channel_open.set(false);
+            modal_context.is_forward_modal_open.set(false);
+            modal_context.is_message_editor_open.set(false);
+            modal_context.is_server_overview_open.set(false);
+            create_server_context.is_modal_open.set(false);
+
+            show_logout_confirm.set(false);
+            is_logging_out.set(false);
+            screen_wrapper.set(ActiveScreen::Login);
+        });
     };
 
     view! {
@@ -254,12 +313,6 @@ pub fn ProfileSettingsModal() -> View {
                             },
                             SettingsTab::Security => view! {
                                 SecurityTab(
-                                    old_password=old_password,
-                                    new_password=new_password,
-                                    confirm_password=confirm_password,
-                                    password_msg=password_msg,
-                                    on_change_password=handle_change_password,
-                                    on_cancel=close,
                                     on_logout=handle_logout,
                                     on_go_to_sessions=move || active_tab.set(SettingsTab::Sessions),
                                 )
@@ -279,7 +332,9 @@ pub fn ProfileSettingsModal() -> View {
                     class="island-confirm-overlay profile-logout-confirm-overlay",
                     on:click=move |e: web_sys::MouseEvent| {
                         e.stop_propagation();
-                        show_logout_confirm.set(false);
+                        if !is_logging_out.get() {
+                            show_logout_confirm.set(false);
+                        }
                     },
                 ) {
                     div(
@@ -299,6 +354,7 @@ pub fn ProfileSettingsModal() -> View {
                             button(
                                 r#type="button",
                                 class="island-confirm-btn cancel-btn",
+                                disabled=move || is_logging_out.get(),
                                 on:click=move |e: web_sys::MouseEvent| {
                                     e.stop_propagation();
                                     show_logout_confirm.set(false);
@@ -309,12 +365,13 @@ pub fn ProfileSettingsModal() -> View {
                             button(
                                 r#type="button",
                                 class="island-confirm-btn danger-btn",
+                                disabled=move || is_logging_out.get(),
                                 on:click=move |e: web_sys::MouseEvent| {
                                     e.stop_propagation();
                                     confirm_logout();
                                 },
                             ) {
-                                "Выйти"
+                                (if is_logging_out.get() { "Выход..." } else { "Выйти" })
                             }
                         }
                     }

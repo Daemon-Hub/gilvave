@@ -75,11 +75,11 @@ fn ScreenSelect() -> View {
     };
 
     create_effect(move || {
-        if let Some(select_node) = select_ref.try_get() {
-            let select = select_node.dyn_ref::<HtmlSelectElement>().unwrap();
-            if select.value() != screen_wrapper.get().to_string() {
-                select.set_value(&screen_wrapper.get().to_string());
-            }
+        if let Some(select_node) = select_ref.try_get()
+            && let Some(select) = select_node.dyn_ref::<HtmlSelectElement>()
+            && select.value() != screen_wrapper.get().to_string()
+        {
+            select.set_value(&screen_wrapper.get().to_string());
         }
     });
 

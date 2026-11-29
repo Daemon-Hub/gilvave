@@ -36,7 +36,6 @@
             &.hidden {
                 opacity: 0;
                 pointer-events: none;
-                position: absolute;
             }
 
             &.loaded {
@@ -46,6 +45,39 @@
             &:hover {
                 filter: brightness(1.06);
             }
+        }
+
+        .chat-media-quick-open-btn {
+            position: absolute;
+            top: 8px;
+            right: 8px;
+            z-index: 5;
+            width: 28px;
+            height: 28px;
+            border-radius: $radius-sm;
+            background: $color-black-alpha-75;
+            border: 1px solid $color-white-alpha-15;
+            color: $color-text-white;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            opacity: 0;
+            transition: opacity 0.15s ease, background 0.15s ease, transform 0.15s ease;
+
+            svg {
+                width: 14px;
+                height: 14px;
+            }
+
+            &:hover {
+                background: $color-primary;
+                transform: scale(1.08);
+            }
+        }
+
+        &:hover .chat-media-quick-open-btn {
+            opacity: 1;
         }
 
         .chat-media-placeholder {
@@ -122,7 +154,7 @@
                     background: $color-danger-alpha-15;
                     color: $color-danger;
                     font-weight: 500;
-                    border: 1px solid rgba(239, 68, 68, 0.25);
+                    border: 1px solid $color-danger-alpha-40;
                 }
             }
         }

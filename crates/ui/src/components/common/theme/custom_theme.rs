@@ -269,9 +269,28 @@ impl CustomTheme {
 
 impl From<gilvave_core::dto::users::Theme> for CustomTheme {
     fn from(t: gilvave_core::dto::users::Theme) -> Self {
+        let normalize = |mut theme: CustomTheme, fallback_name: &str| -> CustomTheme {
+            theme.id = sanitize_id(&theme.id);
+            if theme.id.is_empty() || matches!(theme.id.as_str(), "standard" | "advanced" | "light")
+            {
+                theme.id = sanitize_id(fallback_name);
+            }
+            if theme.id.is_empty() || matches!(theme.id.as_str(), "standard" | "advanced" | "light")
+            {
+                theme.id = "custom-community-theme".to_string();
+            }
+            if !theme.base.eq_ignore_ascii_case("advanced")
+                && !theme.base.eq_ignore_ascii_case("standard")
+                && !theme.base.eq_ignore_ascii_case("light")
+            {
+                theme.base = default_base();
+            }
+            theme
+        };
+
         if let Ok(mut c) = serde_json::from_value::<CustomTheme>(t.config.clone()) {
             if c.name.is_empty() {
-                c.name = t.name;
+                c.name = t.name.clone();
             }
             if c.author.is_empty() {
                 c.author = t.author;
@@ -279,10 +298,7 @@ impl From<gilvave_core::dto::users::Theme> for CustomTheme {
             if c.description.is_empty() {
                 c.description = t.description;
             }
-            if c.id.is_empty() {
-                c.id = sanitize_id(&c.name);
-            }
-            return c;
+            return normalize(c, &t.name);
         }
 
         #[derive(Deserialize)]
@@ -300,30 +316,38 @@ impl From<gilvave_core::dto::users::Theme> for CustomTheme {
         }
 
         if let Ok(p) = serde_json::from_value::<PartialConfig>(t.config) {
+            let fallback_name = t.name.clone();
             let id =
                 p.id.filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| sanitize_id(&t.name));
-            CustomTheme {
-                id,
-                name: t.name,
-                author: t.author,
-                version: p.version,
-                description: t.description,
-                base: p.base,
-                palette: p.palette,
-                variables: p.variables,
-            }
+                    .unwrap_or_else(|| sanitize_id(&fallback_name));
+            normalize(
+                CustomTheme {
+                    id,
+                    name: t.name,
+                    author: t.author,
+                    version: p.version,
+                    description: t.description,
+                    base: p.base,
+                    palette: p.palette,
+                    variables: p.variables,
+                },
+                &fallback_name,
+            )
         } else {
-            CustomTheme {
-                id: sanitize_id(&t.name),
-                name: t.name,
-                author: t.author,
-                version: default_version(),
-                description: t.description,
-                base: default_base(),
-                palette: ThemePalette::default(),
-                variables: BTreeMap::new(),
-            }
+            let fallback_name = t.name.clone();
+            normalize(
+                CustomTheme {
+                    id: sanitize_id(&fallback_name),
+                    name: t.name,
+                    author: t.author,
+                    version: default_version(),
+                    description: t.description,
+                    base: default_base(),
+                    palette: ThemePalette::default(),
+                    variables: BTreeMap::new(),
+                },
+                &fallback_name,
+            )
         }
     }
 }

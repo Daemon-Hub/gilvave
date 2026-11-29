@@ -5,7 +5,7 @@
 .container {
     @include glass(24px, $color-bg-container);
     border-radius: 20px;
-    box-shadow: $shadow-container, 0 16px 48px rgba(0, 0, 0, 0.55);
+    box-shadow: $shadow-container;
     width: min(440px, 92vw);
     margin: clamp(16px, 3.5vh, 36px) auto clamp(20px, 4vh, 40px);
     overflow: hidden;

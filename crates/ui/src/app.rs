@@ -155,6 +155,29 @@ pub fn App() -> View {
     }
 
     spawn_local_scoped(async move {
+        // Notify Service Worker about configured API origin for /files/* scoping
+        if let Some(window) = web_sys::window() {
+            let nav = window.navigator();
+            if let Ok(sw_container) = js_sys::Reflect::get(&nav, &"serviceWorker".into())
+                && !sw_container.is_undefined()
+                && !sw_container.is_null()
+                && let Ok(controller) = js_sys::Reflect::get(&sw_container, &"controller".into())
+                && !controller.is_undefined()
+                && !controller.is_null()
+                && let Ok(post_msg) = js_sys::Reflect::get(&controller, &"postMessage".into())
+                && let Some(func) = post_msg.dyn_ref::<js_sys::Function>()
+            {
+                let msg = js_sys::Object::new();
+                let _ = js_sys::Reflect::set(&msg, &"type".into(), &"SET_API_ORIGIN".into());
+                let _ = js_sys::Reflect::set(
+                    &msg,
+                    &"origin".into(),
+                    &gilvave_core::settings::BASE_HTTP_URL.into(),
+                );
+                let _ = func.call1(&controller, &msg);
+            }
+        }
+
         // Check if saved authentication tokens exist (in desktop/mobile keyring)
         if is_tauri() {
             let token = Api::fetch_access_token().await;
@@ -170,15 +193,15 @@ pub fn App() -> View {
             }
             Err(e) => {
                 web_sys::console::warn_1(&format!("[APP] Session check failed: {:?}", e).into());
-                // If unauthorized (401 / 403), credentials are invalid or revoked
-                if e.0 == 401 || e.0 == 403 {
-                    screen_wrapper.set(ActiveScreen::Login);
-                } else if is_tauri() {
-                    // Offline mode on Desktop/Mobile: saved token exists and network failed,
-                    // allow entering Home screen to view cached SQLite data
-                    web_sys::console::log_1(
-                        &"[APP] Offline mode active: loading cached workspace".into(),
-                    );
+                let is_network_failure = matches!(
+                    e.known_code(),
+                    Some(
+                        gilvave_core::error::ErrorCode::NetworkError
+                            | gilvave_core::error::ErrorCode::HttpRequestFailed
+                    )
+                );
+                if is_tauri() && is_network_failure {
+                    // Offline mode on Desktop/Mobile: saved token exists and network failed
                     connectivity.status.set(NetworkStatus::Offline);
                     screen_wrapper.set(ActiveScreen::Home);
                 } else {

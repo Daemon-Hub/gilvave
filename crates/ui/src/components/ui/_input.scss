@@ -41,7 +41,7 @@
         color: $color-text-white;
         border: 1px solid $color-white-alpha-10;
         border-radius: $radius-md;
-        outline: none;
+        @include focus-visible-ring;
         font-family: inherit;
 
         &:focus {
@@ -94,7 +94,7 @@
     border-radius: $radius-sm;
     color: $color-text-chat;
     font-size: $font-size-sm;
-    outline: none;
+    @include focus-visible-ring;
     transition: background 0.2s;
     min-width: 0; // fix flex shrink
 

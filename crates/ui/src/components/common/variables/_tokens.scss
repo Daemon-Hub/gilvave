@@ -220,6 +220,40 @@ $gradient-voice-radar: var(--gradient-voice-radar);
 $shadow-voice-radar: var(--shadow-voice-radar);
 $color-voice-ring: var(--color-voice-ring);
 
+// Extended surface, peel, card & file badge tokens
+$color-server-peel-bevel: var(--color-server-peel-bevel);
+$gradient-overview-0: var(--gradient-overview-0);
+$gradient-overview-1: var(--gradient-overview-1);
+$gradient-overview-2: var(--gradient-overview-2);
+$gradient-overview-3: var(--gradient-overview-3);
+$gradient-overview-4: var(--gradient-overview-4);
+$gradient-overview-5: var(--gradient-overview-5);
+
+$color-file-badge-bg: var(--color-file-badge-bg);
+$color-file-badge-deep: var(--color-file-badge-deep);
+$color-file-badge-border: var(--color-file-badge-border);
+$shadow-file-badge: var(--shadow-file-badge);
+$color-file-pdf: var(--color-file-pdf);
+$color-file-code: var(--color-file-code);
+$color-file-archive: var(--color-file-archive);
+$color-file-audio: var(--color-file-audio);
+$color-file-sheet: var(--color-file-sheet);
+$color-file-doc: var(--color-file-doc);
+$color-file-exe: var(--color-file-exe);
+$color-file-image: var(--color-file-image);
+$color-file-generic: var(--color-file-generic);
+
+$gradient-voice-stage: var(--gradient-voice-stage);
+$shadow-voice-stage: var(--shadow-voice-stage);
+$gradient-voice-card: var(--gradient-voice-card);
+$color-voice-card-border: var(--color-voice-card-border);
+$color-voice-card-border-hover: var(--color-voice-card-border-hover);
+$shadow-voice-card: var(--shadow-voice-card);
+$shadow-voice-card-hover: var(--shadow-voice-card-hover);
+$color-voice-speaking-border: var(--color-voice-speaking-border);
+$shadow-voice-speaking: var(--shadow-voice-speaking);
+$color-voice-connecting-overlay: var(--color-voice-connecting-overlay);
+
 // Quick card hover accents
 $color-quick-join-border: var(--color-quick-join-border);
 $shadow-quick-join: var(--shadow-quick-join);

@@ -224,6 +224,16 @@ $std-status-offline: #747f8d;
     --color-server-flap-stroke: #18191c;
     --color-server-peel-glow: #{rgba($std-primary, 0.45)};
     --color-server-peel-glow-ambient: #{rgba($std-primary, 0.2)};
+    --color-server-peel-bevel: rgba(255, 255, 255, 0.75);
+
+    --gradient-voice-stage: linear-gradient(180deg, #{$std-bg-panel-dark} 0%, #{$std-bg-panel-darkest} 100%);
+    --shadow-voice-stage: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 20px 48px -8px rgba(0, 0, 0, 0.5);
+    --gradient-voice-card: linear-gradient(145deg, #{rgba($std-bg-panel, 0.85)} 0%, #{rgba($std-bg-panel-darkest, 0.95)} 100%);
+    --color-voice-card-border: rgba(255, 255, 255, 0.08);
+    --color-voice-card-border-hover: #{rgba($std-primary, 0.45)};
+    --shadow-voice-card: 0 10px 32px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    --shadow-voice-card-hover: 0 12px 38px rgba(0, 0, 0, 0.48);
+    --color-voice-connecting-overlay: rgba(24, 25, 28, 0.9);
     --gradient-server-separator: linear-gradient(90deg, var(--color-server-separator-stop-1), var(--color-server-separator-stop-2), var(--color-server-separator-stop-3));
     --gradient-channel-active: #{$std-bg-panel-active};
     --gradient-footer-top-line: none;

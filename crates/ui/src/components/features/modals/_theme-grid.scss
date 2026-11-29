@@ -181,16 +181,16 @@
 
             .mockup-channels {
                 background: $raw-light-bg-panel-dark;
-                .mockup-line { background: rgba(0, 0, 0, 0.12); }
+                .mockup-line { background: $mockup-light-line; }
                 .mockup-line.active { background: $raw-light-bg-panel-active; border-left: 2px solid $raw-light-primary; }
             }
 
             .mockup-chat {
                 background: $raw-light-bg-panel;
                 .mockup-avatar { background: $mockup-light-dot; }
-                .mockup-bubble { background: $raw-light-bg-input; border: 1px solid rgba(0, 0, 0, 0.08); }
-                .mockup-divider { background: rgba(0, 0, 0, 0.08); }
-                .mockup-input { background: $raw-light-bg-input; border: 1px solid rgba(0, 0, 0, 0.1); }
+                .mockup-bubble { background: $raw-light-bg-input; border: 1px solid $mockup-light-border; }
+                .mockup-divider { background: $mockup-light-border; }
+                .mockup-input { background: $raw-light-bg-input; border: 1px solid $mockup-light-input-border; }
                 .mockup-send { background: $mockup-light-dot; }
             }
         }

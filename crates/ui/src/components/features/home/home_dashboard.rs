@@ -1,17 +1,14 @@
 use sycamore::prelude::*;
 
-use crate::{
-    components::{
-        common::{
-            CreateServerContext, CreateServerOrigin, HomeTab, ModalView, UiModalContext,
-            UserProfileContext,
-        },
-        features::{
-            chat::messages_area::ChatInputArea, friends::FriendsPanel, servers::open_join_modal,
-        },
-        ui::icons::{ArrowLeftIcon, ArrowRightIcon, ChatBubbleIcon, GearIcon, GlobeIcon, PlusIcon},
+use crate::components::{
+    common::{
+        ChannelContext, CreateServerContext, CreateServerOrigin, HomeTab, ModalView,
+        UiModalContext, UserProfileContext,
     },
-    utils::to_local_datetime,
+    features::{
+        chat::messages_area::MessagesArea, friends::FriendsPanel, servers::open_join_modal,
+    },
+    ui::icons::{ArrowLeftIcon, ArrowRightIcon, ChatBubbleIcon, GearIcon, GlobeIcon, PlusIcon},
 };
 
 #[component]
@@ -19,12 +16,13 @@ pub fn HomeDashboard() -> View {
     let user_profile = use_context::<UserProfileContext>();
     let modal_context = use_context::<UiModalContext>();
     let server_modal_context = use_context::<CreateServerContext>();
-
-    let dm_input = modal_context.draft_message;
+    let channel_context = use_context::<ChannelContext>();
 
     view! {
-        (if let Some(dm_name) = modal_context.selected_dm_name.get_clone() {
-            dm_chat_view(dm_name, modal_context, dm_input)
+        (move || if channel_context.current.with(|c| c.is_some()) {
+            view! {
+                MessagesArea()
+            }
         } else {
             dashboard_main_view(
                 user_profile,
@@ -154,118 +152,6 @@ fn dashboard_main_view(
             })
 
             FriendsPanel()
-        }
-    }
-}
-
-fn dm_chat_view(dm_name: String, modal_context: UiModalContext, dm_input: Signal<String>) -> View {
-    let dm_initial = dm_name
-        .chars()
-        .next()
-        .unwrap_or('?')
-        .to_uppercase()
-        .to_string();
-    let dm_start_text = format!("Это начало вашей истории личных сообщений с {dm_name}");
-    let dm_title = dm_name.clone();
-
-    let today_date_text = {
-        let now = to_local_datetime(time::OffsetDateTime::now_utc());
-        let month_str = match now.month() {
-            time::Month::January => "января",
-            time::Month::February => "февраля",
-            time::Month::March => "марта",
-            time::Month::April => "апреля",
-            time::Month::May => "мая",
-            time::Month::June => "июня",
-            time::Month::July => "июля",
-            time::Month::August => "августа",
-            time::Month::September => "сентября",
-            time::Month::October => "октября",
-            time::Month::November => "ноября",
-            time::Month::December => "декабря",
-        };
-        format!("Сегодня, {} {}", now.day(), month_str)
-    };
-
-    let do_dm_send = move || {
-        if dm_input.with(|text| !text.trim().is_empty()) {
-            dm_input.set(String::new());
-        }
-    };
-
-    let hero_avatar = {
-        let initial = dm_initial.clone();
-        view! {
-            div(class="dm-hero-avatar") {
-                span { (initial) }
-            }
-        }
-    };
-
-    let hero_title = view! {
-        h3 { (dm_title) }
-    };
-
-    let hero_text = view! {
-        p { (dm_start_text) }
-    };
-
-    let header_avatar = view! {
-        div(class="dm-header-avatar") {
-            span { (dm_initial) }
-            div(class="status-dot online")
-        }
-    };
-
-    let header_name = view! {
-        span(class="dm-header-name") { (dm_name) }
-    };
-
-    view! {
-        div(class="messages-area dm-messages-area") {
-            div(class="dm-chat-header") {
-                button(
-                    class="mobile-back-btn",
-                    on:click=move |_| modal_context.selected_dm_name.set(None),
-                ) {
-                    ArrowLeftIcon()
-                    span { "Назад" }
-                }
-                (header_avatar)
-                div(class="dm-header-meta") {
-                    (header_name)
-                    span(class="dm-header-sub") { "В сети • Личные сообщения" }
-                }
-            }
-
-            div(class="messages-scroll") {
-                div(class="dm-start-hero") {
-                    (hero_avatar)
-                    (hero_title)
-                    (hero_text)
-                }
-
-                div(class="chat-date-divider") {
-                    span(class="date-badge") { (today_date_text) }
-                }
-
-                div(class="message group-first group-last") {
-                    div(class="message-avatar") {
-                        span { "G" }
-                    }
-                    div(class="message-body") {
-                        div(class="message-header") {
-                            span(class="author") { "Gilvave Bot" }
-                            span(class="timestamp") { "Сегодня, 12:00" }
-                        }
-                        div(class="message-bubble") {
-                            p { "Привет! Это безопасный сквозной канал для общения. Напиши сообщение ниже!" }
-                        }
-                    }
-                }
-            }
-
-            ChatInputArea(on_send=do_dm_send)
         }
     }
 }

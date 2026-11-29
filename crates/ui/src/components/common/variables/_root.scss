@@ -194,6 +194,43 @@
     --color-server-flap-stroke: #3b1124;
     --color-server-peel-glow: rgba(245, 158, 11, 0.8);
     --color-server-peel-glow-ambient: rgba(236, 72, 153, 0.45);
+    --color-server-peel-bevel: rgba(255, 255, 255, 0.75);
+
+    --gradient-overview-0: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
+    --gradient-overview-1: linear-gradient(135deg, #0284c7 0%, #06b6d4 100%);
+    --gradient-overview-2: linear-gradient(135deg, #ec4899 0%, #f43f5e 100%);
+    --gradient-overview-3: linear-gradient(135deg, #10b981 0%, #059669 100%);
+    --gradient-overview-4: linear-gradient(135deg, #f59e0b 0%, #ea580c 100%);
+    --gradient-overview-5: linear-gradient(135deg, #8b5cf6 0%, #d946ef 100%);
+
+    --color-file-badge-bg: rgba(14, 16, 24, 0.9);
+    --color-file-badge-deep: rgba(14, 16, 24, 0.95);
+    --color-file-badge-border: rgba(255, 255, 255, 0.14);
+    --shadow-file-badge: 0 4px 12px rgba(0, 0, 0, 0.35);
+    --color-file-pdf: #ff2e5b;
+    --color-file-code: #00f5ff;
+    --color-file-archive: #ffb703;
+    --color-file-audio: #e056fd;
+    --color-file-sheet: #05ffa1;
+    --color-file-doc: #00d2ff;
+    --color-file-exe: #ff6b08;
+    --color-file-image: #ff388e;
+    --color-file-generic: #94a3b8;
+
+    --gradient-voice-stage:
+        radial-gradient(ellipse 90% 60% at 50% -10%, rgba(99, 102, 241, 0.16) 0%, transparent 70%),
+        radial-gradient(ellipse 60% 40% at 85% 90%, rgba(139, 92, 246, 0.12) 0%, transparent 60%),
+        radial-gradient(ellipse 50% 30% at 15% 85%, rgba(45, 212, 191, 0.08) 0%, transparent 60%),
+        linear-gradient(180deg, #131422 0%, #0d0e17 50%, #090a10 100%);
+    --shadow-voice-stage: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 20px 48px -8px rgba(0, 0, 0, 0.5);
+    --gradient-voice-card: linear-gradient(145deg, rgba(28, 30, 48, 0.78) 0%, rgba(18, 19, 32, 0.9) 100%);
+    --color-voice-card-border: rgba(255, 255, 255, 0.08);
+    --color-voice-card-border-hover: rgba(99, 102, 241, 0.35);
+    --shadow-voice-card: 0 10px 32px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    --shadow-voice-card-hover: 0 12px 38px rgba(0, 0, 0, 0.48);
+    --color-voice-speaking-border: rgba(34, 197, 94, 0.85);
+    --shadow-voice-speaking: 0 0 24px rgba(34, 197, 94, 0.35);
+    --color-voice-connecting-overlay: rgba(13, 14, 23, 0.88);
     --gradient-server-separator: linear-gradient(90deg, var(--color-server-separator-stop-1), var(--color-server-separator-stop-2), var(--color-server-separator-stop-3));
     --gradient-channel-active: linear-gradient(90deg, #{rgba($raw-icon-cyan, 0.18)} 0%, #{rgba($raw-icon-blue, 0.12)} 100%);
     --gradient-footer-top-line: linear-gradient(90deg, transparent 0%, #{rgba($raw-icon-cyan, 0.5)} 25%, #{rgba($raw-icon-violet, 0.55)} 55%, #{rgba($raw-icon-orange, 0.5)} 85%, transparent 100%);

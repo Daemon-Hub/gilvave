@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use gilvave_core::{
     dto::{
         command::{CommandArgs, CommandResponse, CommandResult},
@@ -29,7 +31,7 @@ fn test_uuid_2() -> Uuid {
 
 #[test]
 fn test_error_info_default() {
-    let err = ErrorInfo::default("service unavailable".to_string());
+    let err = ErrorInfo::service_unavailable("service unavailable");
     assert_eq!(err.0, 503);
     assert_eq!(err.1, "service unavailable");
 }
@@ -664,7 +666,7 @@ fn test_friends_dto_serde() {
     use gilvave_core::dto::users::friends::*;
 
     let friend = FriendView {
-        id: UserId::default(),
+        id: UserId::new(),
         username: "testuser".to_string(),
         display_name: "Test User".to_string(),
         avatar: "https://example.com/avatar.png".to_string(),

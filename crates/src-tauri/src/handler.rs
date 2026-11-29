@@ -1,59 +1,156 @@
+use std::path::{Path, PathBuf};
+
+use futures_util::StreamExt;
 use gilvave_core::{
     dto::command::{CommandArgs, CommandResponse, CommandResult},
     error::{ErrorCode, ErrorInfo},
+    files::{MAX_FILE_SIZE_BYTES, is_same_http_origin},
     security::{get_access_token, get_refresh_token, set_access_token, set_refresh_token},
     settings::collect_device_info,
 };
-use std::sync::Arc;
 use tauri::{Manager, State, WebviewWindow};
-use tokio::sync::Mutex;
+
+use crate::{DbState, SharedHttpClient};
+
+const MAX_IPC_MEDIA_BYTES: u64 = 10 * 1024 * 1024;
+
+async fn run_db<F>(db: DbState, op_name: &'static str, f: F) -> CommandResult
+where
+    F: FnOnce(&mut rusqlite::Connection) -> Result<CommandResponse, String> + Send + 'static,
+{
+    match tokio::task::spawn_blocking(move || {
+        let mut guard = db
+            .lock()
+            .map_err(|_| format!("{op_name}: database mutex poisoned"))?;
+        match *guard {
+            Some(ref mut conn) => f(conn),
+            None => Err(format!("{op_name}: offline cache unavailable")),
+        }
+    })
+    .await
+    {
+        Ok(Ok(resp)) => CommandResult::Ok(resp),
+        Ok(Err(msg)) => {
+            CommandResult::Error(ErrorInfo::from_code(ErrorCode::CommandExecutionFailed, msg))
+        }
+        Err(join_err) => CommandResult::Error(ErrorInfo::from_code(
+            ErrorCode::CommandExecutionFailed,
+            format!("{op_name} task failed: {join_err}"),
+        )),
+    }
+}
+
+async fn run_db_optional_read<F>(
+    db: DbState,
+    op_name: &'static str,
+    empty_fallback: fn() -> CommandResponse,
+    f: F,
+) -> CommandResult
+where
+    F: FnOnce(&rusqlite::Connection) -> Result<CommandResponse, String> + Send + 'static,
+{
+    match tokio::task::spawn_blocking(move || {
+        let guard = db
+            .lock()
+            .map_err(|_| format!("{op_name}: database mutex poisoned"))?;
+        match *guard {
+            Some(ref conn) => f(conn),
+            None => Ok(empty_fallback()),
+        }
+    })
+    .await
+    {
+        Ok(Ok(resp)) => CommandResult::Ok(resp),
+        Ok(Err(msg)) => {
+            CommandResult::Error(ErrorInfo::from_code(ErrorCode::CommandExecutionFailed, msg))
+        }
+        Err(join_err) => CommandResult::Error(ErrorInfo::from_code(
+            ErrorCode::CommandExecutionFailed,
+            format!("{op_name} task failed: {join_err}"),
+        )),
+    }
+}
+
+fn read_token_sync(
+    db: &DbState,
+    db_key: &str,
+    keyring_fn: fn() -> Result<String, String>,
+) -> String {
+    if let Ok(guard) = db.lock()
+        && let Some(ref conn) = *guard
+    {
+        match crate::database::get_token(conn, db_key) {
+            Ok(Some(t)) if !t.is_empty() => return t,
+            Ok(_) => {}
+            Err(err) => tracing::warn!(?err, db_key, "Failed reading token from SQLite"),
+        }
+    }
+
+    match keyring_fn() {
+        Ok(t) => t,
+        Err(err) => {
+            tracing::warn!(?err, db_key, "Failed reading token from OS keyring");
+            String::new()
+        }
+    }
+}
+
+fn store_token_sync(
+    db: &DbState,
+    db_key: &str,
+    token: &str,
+    keyring_fn: fn(&str) -> Result<(), String>,
+) {
+    if let Err(err) = keyring_fn(token) {
+        tracing::warn!(?err, db_key, "Failed updating token in OS keyring");
+    }
+    if let Ok(guard) = db.lock()
+        && let Some(ref conn) = *guard
+        && let Err(err) = crate::database::set_token(conn, db_key, token)
+    {
+        tracing::warn!(?err, db_key, "Failed updating token in SQLite");
+    }
+}
 
 #[tauri::command]
 pub async fn handle_command(
     window: WebviewWindow,
     command: CommandArgs,
-    db: State<'_, Arc<Mutex<Option<rusqlite::Connection>>>>,
+    db: State<'_, DbState>,
+    http: State<'_, SharedHttpClient>,
 ) -> Result<CommandResult, ()> {
-    let _ = &window;
+    let db_arc = db.inner().clone();
+    let http_client = http.0.clone();
+
     Ok(match command {
         CommandArgs::GetAccessToken => {
-            let db_lock = db.lock().await;
-            let token = if let Some(ref conn) = *db_lock {
-                match crate::database::get_token(conn, "access_token") {
-                    Ok(Some(t)) if !t.is_empty() => t,
-                    _ => get_access_token(),
-                }
-            } else {
-                get_access_token()
-            };
+            let token = tokio::task::spawn_blocking(move || {
+                read_token_sync(&db_arc, "access_token", get_access_token)
+            })
+            .await
+            .unwrap_or_default();
             CommandResult::Ok(CommandResponse::GetAccessToken(token))
         }
         CommandArgs::GetRefreshToken => {
-            let db_lock = db.lock().await;
-            let token = if let Some(ref conn) = *db_lock {
-                match crate::database::get_token(conn, "refresh_token") {
-                    Ok(Some(t)) if !t.is_empty() => t,
-                    _ => get_refresh_token(),
-                }
-            } else {
-                get_refresh_token()
-            };
+            let token = tokio::task::spawn_blocking(move || {
+                read_token_sync(&db_arc, "refresh_token", get_refresh_token)
+            })
+            .await
+            .unwrap_or_default();
             CommandResult::Ok(CommandResponse::GetRefreshToken(token))
         }
         CommandArgs::SetAccessToken { token } => {
-            set_access_token(&token);
-            let db_lock = db.lock().await;
-            if let Some(ref conn) = *db_lock {
-                let _ = crate::database::set_token(conn, "access_token", &token);
-            }
+            let _ = tokio::task::spawn_blocking(move || {
+                store_token_sync(&db_arc, "access_token", &token, set_access_token);
+            })
+            .await;
             CommandResult::Ok(CommandResponse::SetAccessToken)
         }
         CommandArgs::SetRefreshToken { token } => {
-            set_refresh_token(&token);
-            let db_lock = db.lock().await;
-            if let Some(ref conn) = *db_lock {
-                let _ = crate::database::set_token(conn, "refresh_token", &token);
-            }
+            let _ = tokio::task::spawn_blocking(move || {
+                store_token_sync(&db_arc, "refresh_token", &token, set_refresh_token);
+            })
+            .await;
             CommandResult::Ok(CommandResponse::SetRefreshToken)
         }
         CommandArgs::GetDeviceInfo => {
@@ -121,168 +218,164 @@ pub async fn handle_command(
             }
             CommandResult::Ok(CommandResponse::OpenDevTools)
         }
-        // SQLite Offline Cache Commands
         CommandArgs::GetCachedMessages {
             channel_id,
             limit,
             before,
         } => {
-            let db_lock = db.lock().await;
-            if let Some(ref conn) = *db_lock {
-                match crate::database::get_cached_messages(conn, channel_id, limit, before) {
-                    Ok(messages) => CommandResult::Ok(CommandResponse::GetCachedMessages(messages)),
-                    Err(e) => CommandResult::Error(ErrorInfo::from_code(
-                        ErrorCode::CommandExecutionFailed,
-                        format!("Failed to get cached messages: {e}"),
-                    )),
-                }
-            } else {
-                CommandResult::Ok(CommandResponse::GetCachedMessages(vec![]))
-            }
+            run_db_optional_read(
+                db_arc,
+                "get_cached_messages",
+                || CommandResponse::GetCachedMessages(Vec::new()),
+                move |conn| {
+                    crate::database::get_cached_messages(conn, channel_id, limit, before)
+                        .map(CommandResponse::GetCachedMessages)
+                        .map_err(|e| format!("Failed to get cached messages: {e}"))
+                },
+            )
+            .await
         }
         CommandArgs::SyncCachedMessages {
             channel_id,
             messages,
         } => {
-            let mut db_lock = db.lock().await;
-            if let Some(ref mut conn) = *db_lock {
-                match crate::database::sync_cached_messages(conn, channel_id, &messages) {
-                    Ok(()) => CommandResult::Ok(CommandResponse::SyncCachedMessages),
-                    Err(e) => CommandResult::Error(ErrorInfo::from_code(
-                        ErrorCode::CommandExecutionFailed,
-                        format!("Failed to sync cached messages: {e}"),
-                    )),
-                }
-            } else {
-                CommandResult::Ok(CommandResponse::SyncCachedMessages)
-            }
+            run_db(db_arc, "sync_cached_messages", move |conn| {
+                crate::database::sync_cached_messages(conn, channel_id, &messages)
+                    .map(|()| CommandResponse::SyncCachedMessages)
+                    .map_err(|e| format!("Failed to sync cached messages: {e}"))
+            })
+            .await
         }
         CommandArgs::SaveCachedMessage { message } => {
-            let db_lock = db.lock().await;
-            if let Some(ref conn) = *db_lock {
-                match crate::database::save_cached_message(conn, &message) {
-                    Ok(()) => CommandResult::Ok(CommandResponse::SaveCachedMessage),
-                    Err(e) => CommandResult::Error(ErrorInfo::from_code(
-                        ErrorCode::CommandExecutionFailed,
-                        format!("Failed to save cached message: {e}"),
-                    )),
-                }
-            } else {
-                CommandResult::Ok(CommandResponse::SaveCachedMessage)
-            }
+            run_db(db_arc, "save_cached_message", move |conn| {
+                crate::database::save_cached_message(conn, &message)
+                    .map(|()| CommandResponse::SaveCachedMessage)
+                    .map_err(|e| format!("Failed to save cached message: {e}"))
+            })
+            .await
         }
         CommandArgs::UpdateCachedMessage {
             id,
             content,
             edited,
         } => {
-            let db_lock = db.lock().await;
-            if let Some(ref conn) = *db_lock {
-                match crate::database::update_cached_message(conn, id, &content, edited) {
-                    Ok(()) => CommandResult::Ok(CommandResponse::UpdateCachedMessage),
-                    Err(e) => CommandResult::Error(ErrorInfo::from_code(
-                        ErrorCode::CommandExecutionFailed,
-                        format!("Failed to update cached message: {e}"),
-                    )),
-                }
-            } else {
-                CommandResult::Ok(CommandResponse::UpdateCachedMessage)
-            }
+            run_db(db_arc, "update_cached_message", move |conn| {
+                crate::database::update_cached_message(conn, id, &content, edited)
+                    .map(|()| CommandResponse::UpdateCachedMessage)
+                    .map_err(|e| format!("Failed to update cached message: {e}"))
+            })
+            .await
         }
         CommandArgs::DeleteCachedMessage { id } => {
-            let db_lock = db.lock().await;
-            if let Some(ref conn) = *db_lock {
-                match crate::database::delete_cached_message(conn, id) {
-                    Ok(()) => CommandResult::Ok(CommandResponse::DeleteCachedMessage),
-                    Err(e) => CommandResult::Error(ErrorInfo::from_code(
-                        ErrorCode::CommandExecutionFailed,
-                        format!("Failed to delete cached message: {e}"),
-                    )),
-                }
-            } else {
-                CommandResult::Ok(CommandResponse::DeleteCachedMessage)
-            }
+            run_db(db_arc, "delete_cached_message", move |conn| {
+                crate::database::delete_cached_message(conn, id)
+                    .map(|()| CommandResponse::DeleteCachedMessage)
+                    .map_err(|e| format!("Failed to delete cached message: {e}"))
+            })
+            .await
+        }
+        CommandArgs::ClearCachedMessages { channel_id } => {
+            run_db(db_arc, "clear_cached_messages", move |conn| {
+                crate::database::clear_cached_channel_messages(conn, channel_id)
+                    .map(|()| CommandResponse::ClearCachedMessages)
+                    .map_err(|e| format!("Failed to clear cached messages: {e}"))
+            })
+            .await
         }
         CommandArgs::GetCachedServers => {
-            let db_lock = db.lock().await;
-            if let Some(ref conn) = *db_lock {
-                match crate::database::get_cached_servers(conn) {
-                    Ok(servers) => CommandResult::Ok(CommandResponse::GetCachedServers(servers)),
-                    Err(e) => CommandResult::Error(ErrorInfo::from_code(
-                        ErrorCode::CommandExecutionFailed,
-                        format!("Failed to get cached servers: {e}"),
-                    )),
-                }
-            } else {
-                CommandResult::Ok(CommandResponse::GetCachedServers(vec![]))
-            }
+            run_db_optional_read(
+                db_arc,
+                "get_cached_servers",
+                || CommandResponse::GetCachedServers(Vec::new()),
+                move |conn| {
+                    crate::database::get_cached_servers(conn)
+                        .map(CommandResponse::GetCachedServers)
+                        .map_err(|e| format!("Failed to get cached servers: {e}"))
+                },
+            )
+            .await
         }
         CommandArgs::SyncCachedServers { servers } => {
-            let mut db_lock = db.lock().await;
-            if let Some(ref mut conn) = *db_lock {
-                match crate::database::sync_cached_servers(conn, &servers) {
-                    Ok(()) => CommandResult::Ok(CommandResponse::SyncCachedServers),
-                    Err(e) => CommandResult::Error(ErrorInfo::from_code(
-                        ErrorCode::CommandExecutionFailed,
-                        format!("Failed to sync cached servers: {e}"),
-                    )),
-                }
-            } else {
-                CommandResult::Ok(CommandResponse::SyncCachedServers)
-            }
+            run_db(db_arc, "sync_cached_servers", move |conn| {
+                crate::database::sync_cached_servers(conn, &servers)
+                    .map(|()| CommandResponse::SyncCachedServers)
+                    .map_err(|e| format!("Failed to sync cached servers: {e}"))
+            })
+            .await
         }
         CommandArgs::GetCachedChannels { server_id } => {
-            let db_lock = db.lock().await;
-            if let Some(ref conn) = *db_lock {
-                match crate::database::get_cached_channels(conn, server_id) {
-                    Ok(channels) => CommandResult::Ok(CommandResponse::GetCachedChannels(channels)),
-                    Err(e) => CommandResult::Error(ErrorInfo::from_code(
-                        ErrorCode::CommandExecutionFailed,
-                        format!("Failed to get cached channels: {e}"),
-                    )),
-                }
-            } else {
-                CommandResult::Ok(CommandResponse::GetCachedChannels(vec![]))
-            }
+            run_db_optional_read(
+                db_arc,
+                "get_cached_channels",
+                || CommandResponse::GetCachedChannels(Vec::new()),
+                move |conn| {
+                    crate::database::get_cached_channels(conn, server_id)
+                        .map(CommandResponse::GetCachedChannels)
+                        .map_err(|e| format!("Failed to get cached channels: {e}"))
+                },
+            )
+            .await
         }
         CommandArgs::SyncCachedChannels {
             server_id,
             channels,
         } => {
-            let mut db_lock = db.lock().await;
-            if let Some(ref mut conn) = *db_lock {
-                match crate::database::sync_cached_channels(conn, server_id, &channels) {
-                    Ok(()) => CommandResult::Ok(CommandResponse::SyncCachedChannels),
-                    Err(e) => CommandResult::Error(ErrorInfo::from_code(
-                        ErrorCode::CommandExecutionFailed,
-                        format!("Failed to sync cached channels: {e}"),
-                    )),
-                }
-            } else {
-                CommandResult::Ok(CommandResponse::SyncCachedChannels)
-            }
+            run_db(db_arc, "sync_cached_channels", move |conn| {
+                crate::database::sync_cached_channels(conn, server_id, &channels)
+                    .map(|()| CommandResponse::SyncCachedChannels)
+                    .map_err(|e| format!("Failed to sync cached channels: {e}"))
+            })
+            .await
+        }
+        CommandArgs::GetCachedFriends => {
+            run_db_optional_read(
+                db_arc,
+                "get_cached_friends",
+                || CommandResponse::GetCachedFriends(Vec::new()),
+                move |conn| {
+                    crate::database::get_cached_friends(conn)
+                        .map(CommandResponse::GetCachedFriends)
+                        .map_err(|e| format!("Failed to get cached friends: {e}"))
+                },
+            )
+            .await
+        }
+        CommandArgs::SyncCachedFriends { friends } => {
+            run_db(db_arc, "sync_cached_friends", move |conn| {
+                crate::database::sync_cached_friends(conn, &friends)
+                    .map(|()| CommandResponse::SyncCachedFriends)
+                    .map_err(|e| format!("Failed to sync cached friends: {e}"))
+            })
+            .await
         }
         CommandArgs::SaveCachedFile {
             file_id,
             filename,
             download_url,
         } => {
-            let media_dir = get_media_cache_dir(&window);
-            let file_path = get_cache_file_path(&media_dir, &file_id, &filename);
-
-            let token = {
-                let db_lock = db.lock().await;
-                if let Some(ref conn) = *db_lock {
-                    match crate::database::get_token(conn, "access_token") {
-                        Ok(Some(t)) if !t.is_empty() => t,
-                        _ => get_access_token(),
-                    }
-                } else {
-                    get_access_token()
+            let safe_fid = match sanitize_file_id(&file_id) {
+                Ok(id) => id,
+                Err(msg) => {
+                    return Ok(CommandResult::Error(ErrorInfo::from_code(
+                        ErrorCode::CommandExecutionFailed,
+                        msg,
+                    )));
                 }
             };
+            let media_dir = get_media_cache_dir(&window);
+            let file_path = get_cache_file_path(&media_dir, &safe_fid, &filename);
+            let token = tokio::task::spawn_blocking(move || {
+                read_token_sync(&db_arc, "access_token", get_access_token)
+            })
+            .await
+            .unwrap_or_default();
 
-            let _ = ensure_file_downloaded(&file_path, &file_id, download_url, &token).await;
+            if let Err(e) =
+                ensure_file_downloaded(&http_client, &file_path, &safe_fid, download_url, &token)
+                    .await
+            {
+                tracing::warn!(?e, "Failed caching file");
+            }
             CommandResult::Ok(CommandResponse::SaveCachedFile)
         }
         CommandArgs::GetCachedMedia {
@@ -290,151 +383,122 @@ pub async fn handle_command(
             filename,
             download_url,
         } => {
-            let media_dir = get_media_cache_dir(&window);
-            let effective_filename = if !filename.is_empty() && filename.contains('.') {
-                filename.clone()
-            } else if let Some(ref d_url) = download_url
-                && let Some(last_seg) = d_url.split(['/', '?', '#']).rfind(|s| !s.is_empty())
-                && last_seg.contains('.')
-            {
-                last_seg.to_string()
-            } else {
-                filename.clone()
+            let safe_fid = match sanitize_file_id(&file_id) {
+                Ok(id) => id,
+                Err(msg) => {
+                    return Ok(CommandResult::Error(ErrorInfo::from_code(
+                        ErrorCode::CommandExecutionFailed,
+                        msg,
+                    )));
+                }
             };
-
-            let file_path = get_cache_file_path(&media_dir, &file_id, &effective_filename);
+            let effective_filename = infer_effective_filename(&filename, download_url.as_deref());
+            let safe_eff = sanitize_single_filename(&effective_filename);
+            let safe_raw = sanitize_single_filename(&filename);
+            let media_dir = get_media_cache_dir(&window);
+            let file_path = get_cache_file_path(&media_dir, &safe_fid, &effective_filename);
 
             #[cfg(not(target_os = "android"))]
             let primary_dir = get_desktop_downloads_dir(&window);
             #[cfg(target_os = "android")]
             let primary_dir = get_android_downloads_dir();
 
-            if !file_path.is_file()
-                || std::fs::metadata(&file_path)
-                    .map(|m| m.len() == 0)
-                    .unwrap_or(true)
-            {
-                let dl_file = primary_dir.join(&effective_filename);
-                let dl_fallback = primary_dir.join(&filename);
-                if dl_file.is_file()
-                    && std::fs::metadata(&dl_file)
-                        .map(|m| m.len() > 0)
-                        .unwrap_or(false)
-                {
-                    let _ = std::fs::copy(&dl_file, &file_path);
-                } else if dl_fallback.is_file()
-                    && std::fs::metadata(&dl_fallback)
-                        .map(|m| m.len() > 0)
-                        .unwrap_or(false)
-                {
-                    let _ = std::fs::copy(&dl_fallback, &file_path);
-                } else if let Ok(entries) = std::fs::read_dir(&media_dir) {
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        if path.is_file()
-                            && std::fs::metadata(&path)
-                                .map(|m| m.len() > 0)
-                                .unwrap_or(false)
-                            && let Some(name_os) = path.file_name().and_then(|n| n.to_str())
-                            && (name_os == file_id || name_os.starts_with(&format!("{file_id}_")))
-                        {
-                            let _ = std::fs::copy(&path, &file_path);
-                            break;
-                        }
-                    }
-                }
+            let fp_clone = file_path.clone();
+            let md_clone = media_dir.clone();
+            let fid_clone = safe_fid.clone();
+            let seeded = tokio::task::spawn_blocking(move || {
+                seed_cache_from_downloads_or_media(
+                    &fp_clone,
+                    &md_clone,
+                    &primary_dir,
+                    &fid_clone,
+                    safe_eff.as_deref(),
+                    safe_raw.as_deref(),
+                )
+            })
+            .await
+            .unwrap_or(false);
+
+            if !seeded {
+                let db_for_token = db_arc.clone();
+                let token = tokio::task::spawn_blocking(move || {
+                    read_token_sync(&db_for_token, "access_token", get_access_token)
+                })
+                .await
+                .unwrap_or_default();
+                let _ = ensure_file_downloaded(
+                    &http_client,
+                    &file_path,
+                    &safe_fid,
+                    download_url,
+                    &token,
+                )
+                .await;
             }
 
-            if !file_path.is_file()
-                || std::fs::metadata(&file_path)
-                    .map(|m| m.len() == 0)
-                    .unwrap_or(true)
-            {
-                let token = {
-                    let db_lock = db.lock().await;
-                    if let Some(ref conn) = *db_lock {
-                        match crate::database::get_token(conn, "access_token") {
-                            Ok(Some(t)) if !t.is_empty() => t,
-                            _ => get_access_token(),
-                        }
-                    } else {
-                        get_access_token()
-                    }
-                };
-                let _ = ensure_file_downloaded(&file_path, &file_id, download_url, &token).await;
-            }
+            let eff_for_read = effective_filename;
+            let media_res = tokio::task::spawn_blocking(move || {
+                read_small_media_data_url(&file_path, &eff_for_read)
+            })
+            .await
+            .unwrap_or(None);
 
-            if file_path.is_file()
-                && std::fs::metadata(&file_path)
-                    .map(|m| m.len() > 0)
-                    .unwrap_or(false)
-                && let Ok(bytes) = std::fs::read(&file_path)
-            {
-                let (file_type, detected_mime) =
-                    gilvave_core::files::detect_file_type(&effective_filename, &bytes);
-                let mime = if detected_mime != "application/octet-stream" {
-                    detected_mime
-                } else {
-                    let ext = gilvave_core::files::get_file_extension(&effective_filename, "")
-                        .to_ascii_lowercase();
-                    match ext.as_str() {
-                        "png" => "image/png",
-                        "jpg" | "jpeg" | "jfif" => "image/jpeg",
-                        "gif" => "image/gif",
-                        "webp" => "image/webp",
-                        "svg" => "image/svg+xml",
-                        "bmp" => "image/bmp",
-                        "ico" => "image/x-icon",
-                        "mp4" => "video/mp4",
-                        "webm" => "video/webm",
-                        _ => match file_type {
-                            gilvave_core::dto::files::FileType::Image => "image/png",
-                            gilvave_core::dto::files::FileType::Video => "video/mp4",
-                            _ => "image/png",
-                        },
-                    }
-                };
-                use base64::Engine;
-                let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                let data_url = format!("data:{mime};base64,{b64}");
-                return Ok(CommandResult::Ok(CommandResponse::GetCachedMedia(Some(
-                    data_url,
-                ))));
-            }
-
-            CommandResult::Ok(CommandResponse::GetCachedMedia(None))
+            CommandResult::Ok(CommandResponse::GetCachedMedia(media_res))
         }
         CommandArgs::OpenFile {
             file_id,
             filename,
             download_url,
         } => {
+            let safe_fid = match sanitize_file_id(&file_id) {
+                Ok(id) => id,
+                Err(msg) => {
+                    return Ok(CommandResult::Error(ErrorInfo::from_code(
+                        ErrorCode::CommandExecutionFailed,
+                        msg,
+                    )));
+                }
+            };
+            let safe_name = match sanitize_single_filename(&filename) {
+                Some(name) => name,
+                None => {
+                    return Ok(CommandResult::Error(ErrorInfo::from_code(
+                        ErrorCode::CommandExecutionFailed,
+                        "Invalid filename rejected".to_string(),
+                    )));
+                }
+            };
+
             #[cfg(not(target_os = "android"))]
             let primary_dir = get_desktop_downloads_dir(&window);
             #[cfg(target_os = "android")]
             let primary_dir = get_android_downloads_dir();
 
-            let file_path = primary_dir.join(&filename);
-
+            let file_path = primary_dir.join(&safe_name);
             let media_dir = get_media_cache_dir(&window);
-            let cached_path = get_cache_file_path(&media_dir, &file_id, &filename);
-            if !file_path.is_file() && cached_path.is_file() {
-                let _ = std::fs::copy(&cached_path, &file_path);
-            }
+            let cached_path = get_cache_file_path(&media_dir, &safe_fid, &safe_name);
 
-            let token = {
-                let db_lock = db.lock().await;
-                if let Some(ref conn) = *db_lock {
-                    match crate::database::get_token(conn, "access_token") {
-                        Ok(Some(t)) if !t.is_empty() => t,
-                        _ => get_access_token(),
+            let fp_c = file_path.clone();
+            let cp_c = cached_path.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if !fp_c.is_file() && cp_c.is_file() {
+                    if let Some(parent) = fp_c.parent() {
+                        let _ = std::fs::create_dir_all(parent);
                     }
-                } else {
-                    get_access_token()
+                    let _ = std::fs::copy(&cp_c, &fp_c);
                 }
-            };
+            })
+            .await;
 
-            if let Err(e) = ensure_file_downloaded(&file_path, &file_id, download_url, &token).await
+            let token = tokio::task::spawn_blocking(move || {
+                read_token_sync(&db_arc, "access_token", get_access_token)
+            })
+            .await
+            .unwrap_or_default();
+
+            if let Err(e) =
+                ensure_file_downloaded(&http_client, &file_path, &safe_fid, download_url, &token)
+                    .await
             {
                 return Ok(CommandResult::Error(ErrorInfo::from_code(
                     ErrorCode::CommandExecutionFailed,
@@ -442,9 +506,14 @@ pub async fn handle_command(
                 )));
             }
 
-            if !cached_path.is_file() && file_path.is_file() {
-                let _ = std::fs::copy(&file_path, &cached_path);
-            }
+            let fp_after = file_path.clone();
+            let cp_after = cached_path.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if !cp_after.is_file() && fp_after.is_file() {
+                    let _ = std::fs::copy(&fp_after, &cp_after);
+                }
+            })
+            .await;
 
             use tauri_plugin_opener::OpenerExt;
             let path_str = file_path.display().to_string();
@@ -455,25 +524,7 @@ pub async fn handle_command(
                 .is_ok();
             if !opened {
                 tracing::warn!("opener open_path failed, using system fallback");
-                #[cfg(target_os = "windows")]
-                {
-                    use std::os::windows::process::CommandExt;
-                    const CREATE_NO_WINDOW: u32 = 0x08000000;
-                    let _ = std::process::Command::new("cmd")
-                        .args(["/C", "start", "", &path_str])
-                        .creation_flags(CREATE_NO_WINDOW)
-                        .spawn();
-                }
-                #[cfg(target_os = "macos")]
-                {
-                    let _ = std::process::Command::new("open").arg(&path_str).spawn();
-                }
-                #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
-                {
-                    let _ = std::process::Command::new("xdg-open")
-                        .arg(&path_str)
-                        .spawn();
-                }
+                open_with_system_fallback(&path_str);
             }
             CommandResult::Ok(CommandResponse::OpenFile)
         }
@@ -482,42 +533,70 @@ pub async fn handle_command(
             filename,
             download_url,
         } => {
+            let safe_fid = match sanitize_file_id(&file_id) {
+                Ok(id) => id,
+                Err(msg) => {
+                    return Ok(CommandResult::Error(ErrorInfo::from_code(
+                        ErrorCode::CommandExecutionFailed,
+                        msg,
+                    )));
+                }
+            };
+            let safe_name = match sanitize_single_filename(&filename) {
+                Some(name) => name,
+                None => {
+                    return Ok(CommandResult::Error(ErrorInfo::from_code(
+                        ErrorCode::CommandExecutionFailed,
+                        "Invalid filename rejected".to_string(),
+                    )));
+                }
+            };
+
             #[cfg(not(target_os = "android"))]
             let target_dir = get_desktop_downloads_dir(&window);
             #[cfg(target_os = "android")]
             let target_dir = get_android_downloads_dir();
 
-            let file_path = target_dir.join(&filename);
-
+            let file_path = target_dir.join(&safe_name);
             let media_dir = get_media_cache_dir(&window);
-            let cached_path = get_cache_file_path(&media_dir, &file_id, &filename);
-            if !file_path.is_file() && cached_path.is_file() {
-                let _ = std::fs::copy(&cached_path, &file_path);
-            }
+            let cached_path = get_cache_file_path(&media_dir, &safe_fid, &safe_name);
 
-            let token = {
-                let db_lock = db.lock().await;
-                if let Some(ref conn) = *db_lock {
-                    match crate::database::get_token(conn, "access_token") {
-                        Ok(Some(t)) if !t.is_empty() => t,
-                        _ => get_access_token(),
+            let fp_c = file_path.clone();
+            let cp_c = cached_path.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if !fp_c.is_file() && cp_c.is_file() {
+                    if let Some(parent) = fp_c.parent() {
+                        let _ = std::fs::create_dir_all(parent);
                     }
-                } else {
-                    get_access_token()
+                    let _ = std::fs::copy(&cp_c, &fp_c);
                 }
-            };
+            })
+            .await;
 
-            if let Err(e) = ensure_file_downloaded(&file_path, &file_id, download_url, &token).await
+            let token = tokio::task::spawn_blocking(move || {
+                read_token_sync(&db_arc, "access_token", get_access_token)
+            })
+            .await
+            .unwrap_or_default();
+
+            if let Err(e) =
+                ensure_file_downloaded(&http_client, &file_path, &safe_fid, download_url, &token)
+                    .await
             {
                 return Ok(CommandResult::Error(ErrorInfo::from_code(
                     ErrorCode::CommandExecutionFailed,
-                    format!("Failed to save to downloads: {e}"),
+                    format!("Failed to save file to Downloads: {e}"),
                 )));
             }
 
-            if !cached_path.is_file() && file_path.is_file() {
-                let _ = std::fs::copy(&file_path, &cached_path);
-            }
+            let fp_after = file_path.clone();
+            let cp_after = cached_path.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if !cp_after.is_file() && fp_after.is_file() {
+                    let _ = std::fs::copy(&fp_after, &cp_after);
+                }
+            })
+            .await;
 
             CommandResult::Ok(CommandResponse::SaveFileToDownloads(
                 file_path.display().to_string(),
@@ -526,8 +605,152 @@ pub async fn handle_command(
     })
 }
 
-fn get_media_cache_dir(window: &WebviewWindow) -> std::path::PathBuf {
-    use tauri::Manager;
+fn sanitize_file_id(file_id: &str) -> Result<String, String> {
+    let trimmed = file_id.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return Err("Invalid file_id rejected".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn sanitize_single_filename(raw: &str) -> Option<String> {
+    if raw.contains('/') || raw.contains('\\') || raw.contains(':') {
+        return None;
+    }
+    let file_part = Path::new(raw.trim()).file_name()?.to_str()?;
+    let clean: String = file_part
+        .chars()
+        .filter(|&c| {
+            !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        })
+        .collect();
+    let trimmed = clean.trim().trim_end_matches('.');
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn infer_effective_filename(filename: &str, download_url: Option<&str>) -> String {
+    if !filename.is_empty() && filename.contains('.') {
+        filename.to_string()
+    } else if let Some(d_url) = download_url
+        && let Some(last_seg) = d_url.split(['/', '?', '#']).rfind(|s| !s.is_empty())
+        && last_seg.contains('.')
+    {
+        last_seg.to_string()
+    } else {
+        filename.to_string()
+    }
+}
+
+fn seed_cache_from_downloads_or_media(
+    file_path: &Path,
+    media_dir: &Path,
+    primary_dir: &Path,
+    safe_file_id: &str,
+    safe_eff_name: Option<&str>,
+    safe_raw_name: Option<&str>,
+) -> bool {
+    let has_non_empty =
+        |p: &Path| p.is_file() && std::fs::metadata(p).map(|m| m.len() > 0).unwrap_or(false);
+
+    if has_non_empty(file_path) {
+        return true;
+    }
+
+    if let Some(eff) = safe_eff_name {
+        let dl_file = primary_dir.join(eff);
+        if has_non_empty(&dl_file) {
+            let _ = std::fs::copy(&dl_file, file_path);
+            return has_non_empty(file_path);
+        }
+    }
+
+    if let Some(raw) = safe_raw_name {
+        let dl_fallback = primary_dir.join(raw);
+        if has_non_empty(&dl_fallback) {
+            let _ = std::fs::copy(&dl_fallback, file_path);
+            return has_non_empty(file_path);
+        }
+    }
+
+    if let Ok(entries) = std::fs::read_dir(media_dir) {
+        let prefix = format!("{safe_file_id}_");
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if has_non_empty(&path)
+                && let Some(name_os) = path.file_name().and_then(|n| n.to_str())
+                && (name_os == safe_file_id || name_os.starts_with(&prefix))
+            {
+                let _ = std::fs::copy(&path, file_path);
+                return has_non_empty(file_path);
+            }
+        }
+    }
+
+    false
+}
+
+fn read_small_media_data_url(file_path: &Path, effective_filename: &str) -> Option<String> {
+    let meta = std::fs::metadata(file_path).ok()?;
+    if !file_path.is_file() || meta.len() == 0 || meta.len() > MAX_IPC_MEDIA_BYTES {
+        return None;
+    }
+
+    let bytes = std::fs::read(file_path).ok()?;
+    let (_file_type, detected_mime) =
+        gilvave_core::files::detect_file_type(effective_filename, &bytes);
+    let mime = if detected_mime != "application/octet-stream" {
+        detected_mime
+    } else {
+        let ext =
+            gilvave_core::files::get_file_extension(effective_filename, "").to_ascii_lowercase();
+        match ext.as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" | "jfif" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            "svg" => "image/svg+xml",
+            "mp4" | "m4v" => "video/mp4",
+            "webm" => "video/webm",
+            "mov" | "qt" => "video/quicktime",
+            "ogg" | "ogv" => "video/ogg",
+            _ => "application/octet-stream",
+        }
+    };
+
+    use base64::{Engine as _, engine::general_purpose};
+    let b64 = general_purpose::STANDARD.encode(&bytes);
+    Some(format!("data:{mime};base64,{b64}"))
+}
+
+fn open_with_system_fallback(path_str: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", path_str])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(path_str).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(path_str).spawn();
+    }
+}
+
+fn get_media_cache_dir(window: &WebviewWindow) -> PathBuf {
     let app_dir = window
         .path()
         .app_local_data_dir()
@@ -537,52 +760,43 @@ fn get_media_cache_dir(window: &WebviewWindow) -> std::path::PathBuf {
     media_dir
 }
 
-fn get_cache_file_path(
-    media_dir: &std::path::Path,
-    file_id: &str,
-    filename: &str,
-) -> std::path::PathBuf {
+fn get_cache_file_path(media_dir: &Path, safe_file_id: &str, filename: &str) -> PathBuf {
     let safe_name: String = filename
         .chars()
         .filter(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-'))
         .collect();
-    if safe_name.is_empty() {
-        media_dir.join(file_id)
+    if safe_name.is_empty() || safe_name == "." || safe_name == ".." {
+        media_dir.join(safe_file_id)
     } else {
-        media_dir.join(format!("{}_{}", file_id, safe_name))
+        media_dir.join(format!("{safe_file_id}_{safe_name}"))
     }
 }
 
 #[cfg(not(target_os = "android"))]
-fn get_desktop_downloads_dir(window: &tauri::WebviewWindow) -> std::path::PathBuf {
-    use tauri::Manager;
+fn get_desktop_downloads_dir(window: &WebviewWindow) -> PathBuf {
     if let Ok(dl) = window.path().download_dir() {
         return dl.join("Gilvave");
     }
     if let Ok(userprofile) = std::env::var("USERPROFILE") {
-        return std::path::PathBuf::from(userprofile)
-            .join("Downloads")
-            .join("Gilvave");
+        return PathBuf::from(userprofile).join("Downloads").join("Gilvave");
     }
     if let Ok(home) = std::env::var("HOME") {
-        return std::path::PathBuf::from(home)
-            .join("Downloads")
-            .join("Gilvave");
+        return PathBuf::from(home).join("Downloads").join("Gilvave");
     }
     std::env::temp_dir().join("Gilvave").join("Downloads")
 }
 
 #[cfg(target_os = "android")]
-fn get_android_downloads_dir() -> std::path::PathBuf {
-    let p_downloads = std::path::PathBuf::from("/sdcard/Downloads/Gilvave");
-    let p_download = std::path::PathBuf::from("/sdcard/Download/Gilvave");
-    let p_storage = std::path::PathBuf::from("/storage/emulated/0/Download/Gilvave");
+fn get_android_downloads_dir() -> PathBuf {
+    let p_downloads = PathBuf::from("/sdcard/Downloads/Gilvave");
+    let p_download = PathBuf::from("/sdcard/Download/Gilvave");
+    let p_storage = PathBuf::from("/storage/emulated/0/Download/Gilvave");
 
-    if p_downloads.exists() || std::path::Path::new("/sdcard/Downloads").exists() {
+    if p_downloads.exists() || Path::new("/sdcard/Downloads").exists() {
         p_downloads
-    } else if p_download.exists() || std::path::Path::new("/sdcard/Download").exists() {
+    } else if p_download.exists() || Path::new("/sdcard/Download").exists() {
         p_download
-    } else if std::path::Path::new("/storage/emulated/0/Download").exists() {
+    } else if Path::new("/storage/emulated/0/Download").exists() {
         p_storage
     } else {
         p_downloads
@@ -590,121 +804,155 @@ fn get_android_downloads_dir() -> std::path::PathBuf {
 }
 
 async fn ensure_file_downloaded(
-    target_path: &std::path::Path,
-    file_id: &str,
+    client: &reqwest::Client,
+    target_path: &Path,
+    safe_file_id: &str,
     download_url: Option<String>,
     token: &str,
 ) -> Result<(), String> {
-    if target_path.is_file()
-        && std::fs::metadata(target_path)
-            .map(|m| m.len() > 0)
-            .unwrap_or(false)
-    {
+    let path_check = target_path.to_path_buf();
+    let already_cached = tokio::task::spawn_blocking(move || {
+        path_check.is_file()
+            && std::fs::metadata(&path_check)
+                .map(|m| m.len() > 0)
+                .unwrap_or(false)
+    })
+    .await
+    .unwrap_or(false);
+    if already_cached {
         return Ok(());
-    }
-
-    if let Some(parent) = target_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
     }
 
     let raw_url = download_url.unwrap_or_default();
     let url = if raw_url.starts_with("http://") || raw_url.starts_with("https://") {
         raw_url
     } else if let Some(fid) = raw_url.strip_prefix("file:") {
+        let fid_clean = sanitize_file_id(fid)?;
         format!(
             "{}/files/{}",
             gilvave_core::settings::BASE_HTTP_URL,
-            fid.trim()
+            fid_clean
         )
     } else if let Some(fid) = raw_url.strip_prefix("file_id:") {
+        let fid_clean = sanitize_file_id(fid)?;
         format!(
             "{}/files/{}",
             gilvave_core::settings::BASE_HTTP_URL,
-            fid.trim()
+            fid_clean
         )
-    } else if raw_url.starts_with('/') {
+    } else if raw_url.starts_with('/') && !raw_url.starts_with("//") {
         format!("{}{}", gilvave_core::settings::BASE_HTTP_URL, raw_url)
-    } else if !file_id.is_empty() {
+    } else if !safe_file_id.is_empty() {
         format!(
             "{}/files/{}",
             gilvave_core::settings::BASE_HTTP_URL,
-            file_id
+            safe_file_id
         )
     } else {
-        raw_url
+        return Err("Missing download URL".to_string());
     };
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(300))
-        .danger_accept_invalid_certs(true)
-        .build()
-        .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
-
-    let canonical_url = if !file_id.is_empty() {
+    let canonical_url = if !safe_file_id.is_empty() {
         Some(format!(
             "{}/files/{}",
             gilvave_core::settings::BASE_HTTP_URL,
-            file_id
+            safe_file_id
         ))
     } else {
         None
     };
 
-    let mut resp = None;
-    if url.starts_with("http://") || url.starts_with("https://") {
-        let mut req = client.get(&url);
-        if !token.is_empty() {
+    let send_authenticated = |target_url: &str| {
+        let mut req = client.get(target_url);
+        if !token.is_empty()
+            && is_same_http_origin(target_url, gilvave_core::settings::BASE_HTTP_URL)
+        {
             req = req.header("Authorization", format!("Bearer {token}"));
         }
-        if let Ok(r) = req.send().await
-            && r.status().is_success()
-        {
-            resp = Some(r);
-        }
+        req
+    };
+
+    let mut resp = None;
+    if (url.starts_with("http://") || url.starts_with("https://"))
+        && let Ok(r) = send_authenticated(&url).send().await
+        && r.status().is_success()
+    {
+        resp = Some(r);
     }
 
     if resp.is_none()
         && let Some(ref c_url) = canonical_url
         && c_url != &url
+        && let Ok(r) = send_authenticated(c_url).send().await
+        && r.status().is_success()
     {
-        let mut req = client.get(c_url);
-        if !token.is_empty() {
-            req = req.header("Authorization", format!("Bearer {token}"));
-        }
-        if let Ok(r) = req.send().await
-            && r.status().is_success()
-        {
-            resp = Some(r);
-        }
+        resp = Some(r);
     }
 
-    let resp = resp.ok_or_else(|| format!("Failed to download file from {url}"))?;
+    let resp = resp.ok_or_else(|| "Failed to download file".to_string())?;
+    if let Some(cl) = resp.content_length()
+        && cl > MAX_FILE_SIZE_BYTES
+    {
+        return Err("Remote file exceeds maximum allowed size".to_string());
+    }
 
-    use futures_util::StreamExt;
-    use std::io::Write;
+    let tmp_name = format!(
+        ".tmp_{}_{}",
+        safe_file_id,
+        target_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("file")
+    );
+    let temp_path = target_path.with_file_name(tmp_name);
+    let temp_for_create = temp_path.clone();
+    let target_for_parent = target_path.to_path_buf();
 
-    let filename = target_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("file");
-    let temp_path = target_path.with_file_name(format!(".tmp_{}_{}", file_id, filename));
-    let mut file = std::fs::File::create(&temp_path)
-        .map_err(|e| format!("Failed to create temp file: {e}"))?;
+    let std_file = tokio::task::spawn_blocking(move || -> Result<std::fs::File, String> {
+        if let Some(parent) = target_for_parent.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create target directory: {e}"))?;
+        }
+        std::fs::File::create(&temp_for_create)
+            .map_err(|e| format!("Failed to create temp file: {e}"))
+    })
+    .await
+    .map_err(|e| format!("File creation task failed: {e}"))??;
+
+    use tokio::io::AsyncWriteExt;
+    let mut async_file = tokio::fs::File::from_std(std_file);
+    let mut downloaded_bytes: u64 = 0;
 
     let mut stream = resp.bytes_stream();
     while let Some(chunk_res) = stream.next().await {
         let chunk = chunk_res.map_err(|e| format!("Error streaming chunk: {e}"))?;
-        file.write_all(&chunk)
+        downloaded_bytes = downloaded_bytes.saturating_add(chunk.len() as u64);
+        if downloaded_bytes > MAX_FILE_SIZE_BYTES {
+            let cleanup_tmp = temp_path.clone();
+            let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(&cleanup_tmp)).await;
+            return Err("Downloaded file exceeds maximum allowed size".to_string());
+        }
+        async_file
+            .write_all(&chunk)
+            .await
             .map_err(|e| format!("Error writing chunk to disk: {e}"))?;
     }
-    file.flush()
+    async_file
+        .flush()
+        .await
         .map_err(|e| format!("Error flushing file: {e}"))?;
-    drop(file);
+    drop(async_file);
 
-    if let Err(_e) = std::fs::rename(&temp_path, target_path) {
-        let _ = std::fs::copy(&temp_path, target_path);
-        let _ = std::fs::remove_file(&temp_path);
-    }
+    let temp_move = temp_path.clone();
+    let final_target = target_path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        if std::fs::rename(&temp_move, &final_target).is_err() {
+            let _ = std::fs::copy(&temp_move, &final_target);
+            let _ = std::fs::remove_file(&temp_move);
+        }
+    })
+    .await
+    .map_err(|e| format!("Finalize download task failed: {e}"))?;
 
     Ok(())
 }

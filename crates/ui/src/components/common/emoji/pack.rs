@@ -190,11 +190,11 @@ pub fn handle_emoji_img_error(e: web_sys::ErrorEvent) {
         if let Some(target) = e.target()
             && let Ok(img) = target.dyn_into::<web_sys::HtmlImageElement>()
         {
-            if let Some(parent) = img.parent_element() {
-                if parent.class_name().contains("emoji-grid-item") {
-                    let _ = parent.set_attribute("style", "display: none !important");
-                    return;
-                }
+            if let Some(parent) = img.parent_element()
+                && parent.class_name().contains("emoji-grid-item")
+            {
+                let _ = parent.set_attribute("style", "display: none !important");
+                return;
             }
             let _ = img.set_attribute("style", "display: none !important");
         }

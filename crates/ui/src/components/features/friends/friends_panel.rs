@@ -30,6 +30,7 @@ pub enum FriendsTab {
 pub fn FriendsPanel() -> View {
     let modal_context = use_context::<UiModalContext>();
     let user_profile = use_context::<UserProfileContext>();
+    let channel_context = use_context::<crate::components::common::ChannelContext>();
 
     let active_tab = create_signal(FriendsTab::All);
     let friends = user_profile.friends;
@@ -68,9 +69,21 @@ pub fn FriendsPanel() -> View {
         load_all_data();
     };
 
-    let on_start_chat = move |friend_name: String| {
-        modal_context.selected_dm_name.set(Some(friend_name));
-        modal_context.home_tab.set(HomeTab::Chats);
+    let on_start_chat = move |friend_id: UserId, friend_name: String| {
+        if let Some(my_id) = user_profile.user_id.get() {
+            let dm_ch_id = gilvave_core::ids::compute_dm_channel_id(my_id, friend_id);
+            let dm_name = format!("@{friend_name}");
+            channel_context
+                .current
+                .set(Some(gilvave_core::dto::servers::channels::ChannelView {
+                    id: dm_ch_id,
+                    name: dm_name.clone(),
+                    r#type: gilvave_core::dto::servers::channels::ChannelType::DIRECT,
+                    position: 0,
+                }));
+            modal_context.selected_dm_name.set(Some(dm_name));
+            modal_context.home_tab.set(HomeTab::Chats);
+        }
     };
 
     let on_remove_friend = move |friend_id: UserId| {

@@ -6,6 +6,7 @@ pub struct ErrorMessage {
 }
 
 /// Logical category of the error code.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ErrorCategory {
     Command,
@@ -26,6 +27,7 @@ pub enum ErrorCategory {
 /// - 3000..=3999: Gateway & WebSocket Client
 /// - 4000..=4999: Platform & OS (Tauri, Keyring, Window controls)
 /// - 5000..=5999: Auth & Security (Tokens, Storage, Sessions)
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u16)]
 pub enum ErrorCode {
@@ -178,8 +180,8 @@ impl ErrorInfo {
     }
 
     #[inline]
-    pub fn default(error: String) -> Self {
-        Self(ErrorCode::ServiceUnavailable.as_u16(), error)
+    pub fn service_unavailable(error: impl Into<String>) -> Self {
+        Self(ErrorCode::ServiceUnavailable.as_u16(), error.into())
     }
 
     #[inline]

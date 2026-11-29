@@ -1,7 +1,7 @@
 //! Pending incoming and outgoing friend requests tab.
 
 use super::format_friend_date;
-use crate::components::ui::icons::{CheckIcon, CloseSmallIcon, UsersIcon};
+use crate::components::ui::icons::{CheckIcon, CloseSmallIcon, UserAvatar, UsersIcon};
 use gilvave_core::{
     dto::users::friends::{FriendRequestView, FriendRequestsList},
     ids::UserId,
@@ -51,7 +51,7 @@ where
                             let in_count = incoming.with(|i| i.len());
                             view! {
                                 div(class="friends-section-header") {
-                                    span { (format!("ВХОДЯЩИЕ ЗАПРОСЫ — {in_count}")) }
+                                    span { (format!("ВХОДЯЩИЕ ЗАПРОСЫ: {in_count}")) }
                                 }
                                 div(class="friends-list") {
                                     Indexed(
@@ -64,21 +64,10 @@ where
                                             let u_avatar = user.avatar;
                                             let date_str = format_friend_date(req.created_at);
 
-                                            let initial = u_name
-                                                .chars()
-                                                .next()
-                                                .unwrap_or('?')
-                                                .to_uppercase()
-                                                .to_string();
-
                                             let avatar_view = if !u_avatar.is_empty() {
                                                 view! { img(src=u_avatar, alt="", class="friend-avatar-img") }
                                             } else {
-                                                view! {
-                                                    div(class="friend-avatar-fallback") {
-                                                        span { (initial) }
-                                                    }
-                                                }
+                                                view! { UserAvatar() }
                                             };
 
                                             view! {
@@ -128,7 +117,7 @@ where
                             let out_count = outgoing.with(|o| o.len());
                             view! {
                                 div(class="friends-section-header") {
-                                    span { (format!("ОТПРАВЛЕННЫЕ ЗАПРОСЫ — {out_count}")) }
+                                    span { (format!("ОТПРАВЛЕННЫЕ ЗАПРОСЫ: {out_count}")) }
                                 }
                                 div(class="friends-list") {
                                     Indexed(
@@ -141,21 +130,10 @@ where
                                             let u_avatar = user.avatar;
                                             let date_str = format_friend_date(req.created_at);
 
-                                            let initial = u_name
-                                                .chars()
-                                                .next()
-                                                .unwrap_or('?')
-                                                .to_uppercase()
-                                                .to_string();
-
                                             let avatar_view = if !u_avatar.is_empty() {
                                                 view! { img(src=u_avatar, alt="", class="friend-avatar-img") }
                                             } else {
-                                                view! {
-                                                    div(class="friend-avatar-fallback") {
-                                                        span { (initial) }
-                                                    }
-                                                }
+                                                view! { UserAvatar() }
                                             };
 
                                             view! {

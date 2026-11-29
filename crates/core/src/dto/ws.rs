@@ -18,12 +18,19 @@ pub enum ServerRecieve {
         message: String,
     },
     JoinSuccess,
+    DirectChannelStatus {
+        channel_id: ChannelId,
+        exists: bool,
+    },
     #[serde(alias = "MESSAGE_CREATE")]
     MessageNew(MessageView),
     MessageUpdate(MessageView),
     MessageDelete {
         channel_id: ChannelId,
         message_id: MessageId,
+    },
+    ChannelMessagesCleared {
+        channel_id: ChannelId,
     },
     ChannelHistoryBefore(Vec<MessageView>),
     ChannelHistoryAfter(Vec<MessageView>),
@@ -48,6 +55,9 @@ pub enum ServerRecieve {
     VoiceParticipantLeft {
         channel_id: ChannelId,
         user_id: UserId,
+    },
+    VoiceCallMoved {
+        channel_id: ChannelId,
     },
     VoiceStateUpdate {
         channel_id: ChannelId,
@@ -95,11 +105,25 @@ pub enum ServerSend {
         channel_id: ChannelId,
         message_id: MessageId,
     },
+    ClearChannelMessages {
+        channel_id: ChannelId,
+    },
     ServerOnline {
         server_id: ServerId,
     },
     JoinChannel {
         channel_id: ChannelId,
+    },
+    CheckDirectChannel {
+        channel_id: ChannelId,
+    },
+    InitDirectByMessage {
+        channel_id: ChannelId,
+        content: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to_id: Option<MessageId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        forwarded_from: Option<serde_json::Value>,
     },
     LeftChannel {
         channel_id: ChannelId,

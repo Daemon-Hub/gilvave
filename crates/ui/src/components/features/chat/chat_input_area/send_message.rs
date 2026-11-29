@@ -5,7 +5,6 @@ use sycamore::{futures::spawn_local_scoped, prelude::*};
 use wasm_bindgen::JsCast;
 use web_sys::HtmlElement;
 
-use super::super::chat_scroll::save_channel_last_read;
 use crate::{
     components::common::{ChannelContext, UiModalContext, UserProfileContext},
     gateway::service::WsService,
@@ -140,11 +139,6 @@ pub(crate) fn send_channel_message(
                         final_content = format!("{final_content}\n\n{snippets_block}");
                     }
                 }
-
-                for att in &attachments {
-                    att.revoke();
-                }
-                modal_context.pending_attachments.set(Vec::new());
             }
 
             let sanitized = match gilvave_core::validation::validate_message(&final_content) {
@@ -153,11 +147,37 @@ pub(crate) fn send_channel_message(
                     web_sys::console::warn_1(
                         &format!("[MESSAGES_AREA] edit validation failed: {e}").into(),
                     );
+                    crate::components::ui::context_menu::clipboard::show_toast(
+                        &modal_context,
+                        true,
+                        format!("Не удалось изменить сообщение: {e}"),
+                    );
                     return;
                 }
             };
 
-            let _ = WsService::message_update(edit_msg.channel_id, edit_msg.id, sanitized).await;
+            if let Err(e) =
+                WsService::message_update(edit_msg.channel_id, edit_msg.id, sanitized).await
+            {
+                web_sys::console::warn_1(&format!("[MESSAGES_AREA] edit send failed: {e}").into());
+                crate::components::ui::context_menu::clipboard::show_toast(
+                    &modal_context,
+                    true,
+                    format!("Не удалось обновить сообщение: {e}"),
+                );
+                return;
+            }
+
+            for att in &attachments {
+                att.revoke();
+            }
+            modal_context.pending_attachments.set(Vec::new());
+            let deleted_fids = modal_context.pending_deleted_file_ids.get_clone();
+            modal_context.pending_deleted_file_ids.set(Vec::new());
+            for fid in deleted_fids {
+                let _ = crate::http::api::Api::delete_file(fid).await;
+            }
+
             modal_context.editing_message.set(None);
             draft_message.set(String::new());
         });
@@ -165,7 +185,7 @@ pub(crate) fn send_channel_message(
     }
 
     // 2. Отправка нового сообщения (оптимистичный UI с мгновенным появлением в чате)
-    let optimistic_id = MessageId::default();
+    let optimistic_id = MessageId::new();
     let reply_to = replying.as_ref().map(|r| r.id);
     modal_context.replying_to.set(None);
 
@@ -222,24 +242,24 @@ pub(crate) fn send_channel_message(
 
     // Мгновенно синхронизируем DOM поле ввода
     #[cfg(target_arch = "wasm32")]
-    if let Some(window) = web_sys::window() {
-        if let Some(doc) = window.document() {
-            if let Ok(Some(editor)) = doc.query_selector(".chat-input") {
-                editor.set_text_content(Some(""));
-                let _ = editor.set_attribute("data-empty", "true");
-            }
-        }
+    if let Some(window) = web_sys::window()
+        && let Some(doc) = window.document()
+        && let Ok(Some(editor)) = doc.query_selector(".chat-input")
+    {
+        editor.set_text_content(Some(""));
+        let _ = editor.set_attribute("data-empty", "true");
     }
 
     // Прокручиваем к новому сообщению с поддержкой rAF после пересчета высоты DOM
     if let Some(node) = container.as_ref().and_then(|c| c.try_get()) {
         let el = node.unchecked_into::<HtmlElement>();
-        el.set_scroll_top(el.scroll_height());
+        el.set_scroll_top((el.scroll_height() - el.client_height()).max(0));
         #[cfg(target_arch = "wasm32")]
         if let Some(w) = web_sys::window() {
             let el_clone = el.clone();
             let cb = wasm_bindgen::closure::Closure::once_into_js(move || {
-                el_clone.set_scroll_top(el_clone.scroll_height());
+                el_clone
+                    .set_scroll_top((el_clone.scroll_height() - el_clone.client_height()).max(0));
             });
             let _ = w.request_animation_frame(cb.as_ref().unchecked_ref());
         }
@@ -327,10 +347,6 @@ pub(crate) fn send_channel_message(
                 crate::components::ui::context_menu::clipboard::show_toast(&m_ctx, true, err_msg);
                 return;
             }
-
-            for att in &attachments {
-                att.revoke();
-            }
         }
 
         let mut final_content = raw_text.trim().to_string();
@@ -357,13 +373,34 @@ pub(crate) fn send_channel_message(
             }
         };
 
-        save_channel_last_read(
-            channel_id,
-            MessageId::default(),
-            time::OffsetDateTime::now_utc().unix_timestamp(),
-        );
+        for att in &attachments {
+            att.revoke();
+        }
 
-        let res = WsService::message_create(channel_id, sanitized, reply_to, None).await;
+        let is_direct = ch_ctx.current.with(|c| {
+            c.as_ref().is_some_and(|ch| {
+                ch.r#type == gilvave_core::dto::servers::channels::ChannelType::DIRECT
+                    || ch.name.starts_with('@')
+            })
+        });
+        let direct_uninitialized = is_direct && ch_ctx.is_direct_exists.get() == Some(false);
+
+        let res = if direct_uninitialized {
+            let send_res =
+                WsService::init_direct_by_message(channel_id, sanitized, reply_to, None).await;
+            if send_res.is_ok() {
+                ch_ctx.is_direct_exists.set(Some(true));
+                let _ = WsService::join_channel(channel_id).await;
+            }
+            send_res
+        } else {
+            let send_res = WsService::message_create(channel_id, sanitized, reply_to, None).await;
+            if send_res.is_ok() && is_direct {
+                ch_ctx.is_direct_exists.set(Some(true));
+            }
+            send_res
+        };
+
         if res.is_err() {
             ch_ctx.messages.update(|list| {
                 if let Some(m) = list.iter_mut().find(|m| m.id == optimistic_id) {

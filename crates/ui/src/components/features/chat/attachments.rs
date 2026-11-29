@@ -1,7 +1,9 @@
 //! Native Sycamore components for message attachments: Media Gallery, Video Player, and File Cards.
 
+use std::{cell::Cell, rc::Rc};
+
 use gilvave_core::dto::command::{CommandArgs, CommandResponse, CommandResult};
-use sycamore::{futures::spawn_local_scoped, prelude::*};
+use sycamore::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::components::common::{
@@ -11,6 +13,42 @@ use crate::components::common::{
     },
 };
 use crate::utils::{invoke_command, is_tauri};
+
+/// Tracks component scope lifetime without touching Sycamore's reactive node arena.
+fn create_alive_flag() -> Rc<Cell<bool>> {
+    let alive = Rc::new(Cell::new(true));
+    on_cleanup({
+        let alive = alive.clone();
+        move || alive.set(false)
+    });
+    alive
+}
+
+fn resolve_canonical_media_url(url: &str) -> String {
+    if url.starts_with("http://") || url.starts_with("https://") {
+        url.to_string()
+    } else if let Some(fid) = parse_file_id_from_url(url) {
+        format!("{}/files/{}", gilvave_core::settings::BASE_HTTP_URL, fid)
+    } else if url.starts_with('/') {
+        format!("{}{}", gilvave_core::settings::BASE_HTTP_URL, url)
+    } else {
+        url.to_string()
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn scroll_messages_list_if_near_bottom(el: &web_sys::HtmlElement) {
+    if let Some(closest_list) = el.closest(".messages-list").ok().flatten()
+        && let Ok(list_el) = closest_list.dyn_into::<web_sys::HtmlElement>()
+    {
+        let sh = list_el.scroll_height();
+        let ch = list_el.client_height();
+        let st = list_el.scroll_top();
+        if (sh - ch - st).abs() <= 120 {
+            list_el.set_scroll_top(sh - ch);
+        }
+    }
+}
 
 fn format_time(secs: f64) -> String {
     if secs.is_nan() || secs.is_infinite() || secs < 0.0 {
@@ -40,60 +78,82 @@ pub fn ChatMessageImage(name: String, url: String, modal_ctx: UiModalContext) ->
             format!("{:016x}", hasher.finish())
         });
 
-    let canonical_url = if url.starts_with("http://") || url.starts_with("https://") {
-        url.clone()
-    } else if let Some(fid) = parse_file_id_from_url(&url) {
-        format!("{}/files/{}", gilvave_core::settings::BASE_HTTP_URL, fid)
-    } else if url.starts_with('/') {
-        format!("{}{}", gilvave_core::settings::BASE_HTTP_URL, url)
-    } else {
-        url.clone()
-    };
+    let canonical_url = resolve_canonical_media_url(&url);
 
+    let alive = create_alive_flag();
     let is_desktop = is_tauri();
     let is_loaded = create_signal(false);
     let is_error = create_signal(false);
-    let active_src = create_signal(
-        if !is_desktop || url.starts_with("data:") || url.starts_with("blob:") {
-            canonical_url.clone()
-        } else {
-            String::new()
-        },
-    );
+    let active_src = create_signal(canonical_url.clone());
+    let img_ref = create_node_ref();
 
-    if is_desktop && !url.starts_with("data:") && !url.starts_with("blob:") {
-        let fid = file_id.clone();
-        let fname = name.clone();
-        let durl = canonical_url.clone();
-        wasm_bindgen_futures::spawn_local(async move {
-            let cmd = CommandArgs::GetCachedMedia {
-                file_id: fid.clone(),
-                filename: fname,
-                download_url: Some(durl.clone()),
-            };
-            match invoke_command(cmd.to_json()).await {
-                CommandResult::Ok(CommandResponse::GetCachedMedia(Some(data_url))) => {
-                    active_src.set(data_url);
-                }
-                _ => {
-                    // Fallback to direct HTTP URL instead of premature erroring
-                    if durl.starts_with("http://") || durl.starts_with("https://") {
-                        active_src.set(durl);
-                    } else if !fid.is_empty() {
-                        active_src.set(format!(
-                            "{}/files/{}",
-                            gilvave_core::settings::BASE_HTTP_URL,
-                            fid
-                        ));
-                    } else {
-                        is_error.set(true);
-                    }
-                }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let alive_init = alive.clone();
+        let is_loaded_init = is_loaded;
+        let is_error_init = is_error;
+        let img_r = img_ref;
+        sycamore::futures::spawn_local_scoped(async move {
+            gloo_timers::future::TimeoutFuture::new(50).await;
+            if !alive_init.get() {
+                return;
+            }
+            if let Some(img_el) = img_r
+                .try_get()
+                .and_then(|n| n.dyn_into::<web_sys::HtmlImageElement>().ok())
+                && img_el.complete()
+                && img_el.natural_width() > 0
+            {
+                is_loaded_init.set(true);
+                is_error_init.set(false);
             }
         });
     }
 
+    let name_for_err = name.clone();
+    let fid_for_err = file_id.clone();
+    let canonical_for_err = canonical_url.clone();
+    let alive_for_err = alive.clone();
+    let on_img_error = move |_: web_sys::ErrorEvent| {
+        if !alive_for_err.get() {
+            return;
+        }
+        if is_desktop && !is_loaded.get_untracked() && !is_error.get_untracked() {
+            let fid = fid_for_err.clone();
+            let fname = name_for_err.clone();
+            let durl = canonical_for_err.clone();
+            let alive_task = alive_for_err.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let cmd = CommandArgs::GetCachedMedia {
+                    file_id: fid,
+                    filename: fname,
+                    download_url: Some(durl),
+                };
+                let res = invoke_command(cmd.to_json()).await;
+                if !alive_task.get() {
+                    return;
+                }
+                match res {
+                    CommandResult::Ok(CommandResponse::GetCachedMedia(Some(data_url))) => {
+                        active_src.set(data_url);
+                        is_loaded.set(true);
+                        is_error.set(false);
+                    }
+                    _ => {
+                        is_error.set(true);
+                    }
+                }
+            });
+        } else if !is_loaded.get_untracked() {
+            is_error.set(true);
+        }
+    };
+
+    let alive_for_load = alive.clone();
     let on_img_load = move |_e: web_sys::Event| {
+        if !alive_for_load.get() {
+            return;
+        }
         if !is_loaded.get_untracked() {
             is_loaded.set(true);
         }
@@ -101,44 +161,38 @@ pub fn ChatMessageImage(name: String, url: String, modal_ctx: UiModalContext) ->
             is_error.set(false);
         }
         #[cfg(target_arch = "wasm32")]
-        if let Some(target) = _e.current_target() {
-            if let Ok(el) = target.dyn_into::<web_sys::HtmlElement>() {
-                if let Some(closest_list) = el.closest(".messages-list").ok().flatten() {
-                    if let Ok(list_el) = closest_list.dyn_into::<web_sys::HtmlElement>() {
-                        let sh = list_el.scroll_height();
-                        let ch = list_el.client_height();
-                        let st = list_el.scroll_top();
-                        if (sh - ch - st).abs() <= 120 {
-                            list_el.set_scroll_top(sh - ch);
-                        }
-                    }
-                }
-            }
-        }
-    };
-
-    let on_img_error = move |_: web_sys::ErrorEvent| {
-        if active_src.with_untracked(|s| !s.is_empty()) && !is_error.get_untracked() {
-            is_error.set(true);
+        if let Some(target) = _e.current_target()
+            && let Ok(el) = target.dyn_into::<web_sys::HtmlElement>()
+        {
+            scroll_messages_list_if_near_bottom(&el);
         }
     };
 
     let name_click = name.clone();
     let canonical_for_click = canonical_url.clone();
     let fid_retry = file_id.clone();
+    let alive_for_click = alive.clone();
     let on_img_click = move |e: web_sys::MouseEvent| {
         e.stop_propagation();
+        if !alive_for_click.get() {
+            return;
+        }
         if is_error.get_untracked() {
             let u = canonical_for_click.clone();
             let n = name_click.clone();
             let fid = fid_retry.clone();
+            let alive_task = alive_for_click.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 let cmd = CommandArgs::GetCachedMedia {
                     file_id: fid,
                     filename: n,
                     download_url: Some(u.clone()),
                 };
-                match invoke_command(cmd.to_json()).await {
+                let res = invoke_command(cmd.to_json()).await;
+                if !alive_task.get() {
+                    return;
+                }
+                match res {
                     CommandResult::Ok(CommandResponse::GetCachedMedia(Some(data_url))) => {
                         active_src.set(data_url);
                         is_loaded.set(true);
@@ -218,6 +272,7 @@ pub fn ChatMessageImage(name: String, url: String, modal_ctx: UiModalContext) ->
             })
 
             img(
+                ref=img_ref,
                 class=move || {
                     if is_loaded.get() {
                         "chat-message-image loaded"
@@ -227,8 +282,6 @@ pub fn ChatMessageImage(name: String, url: String, modal_ctx: UiModalContext) ->
                 },
                 src=move || active_src.get_clone(),
                 alt=name_img.clone(),
-                loading="lazy",
-                decoding="async",
                 on:load=on_img_load,
                 on:error=on_img_error,
             )
@@ -386,49 +439,61 @@ pub fn InlineVideoPlayer(url: String, title: String, modal_ctx: UiModalContext) 
     let duration = create_signal(0.0f64);
     let video_dims = create_signal::<Option<(u32, u32)>>(None);
 
+    let canonical_url = resolve_canonical_media_url(&url);
+
+    let alive = create_alive_flag();
     let is_video_loading = create_signal(true);
     let is_video_error = create_signal(false);
-    let active_video_src = create_signal(url.clone());
+    let retry_count = create_signal(0u32);
+    let active_video_src = create_signal(canonical_url.clone());
 
-    let video_file_id = parse_file_id_from_url(&url)
-        .map(|id| id.to_string())
-        .unwrap_or_else(|| {
-            use std::hash::{Hash, Hasher};
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            url.hash(&mut hasher);
-            format!("{:016x}", hasher.finish())
-        });
-
-    let vid_url_fetch = url.clone();
-    let vid_name_fetch = title.clone();
-    let vid_fid_fetch = video_file_id.clone();
-    spawn_local_scoped(async move {
-        if is_tauri() {
-            let cmd = CommandArgs::GetCachedMedia {
-                file_id: vid_fid_fetch,
-                filename: vid_name_fetch,
-                download_url: Some(vid_url_fetch),
-            };
-            if let CommandResult::Ok(CommandResponse::GetCachedMedia(Some(data_url))) =
-                invoke_command(cmd.to_json()).await
-            {
-                active_video_src.set(data_url);
-                is_video_loading.set(false);
-                is_video_error.set(false);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let alive_init = alive.clone();
+        let is_loading_v = is_video_loading;
+        let is_error_v = is_video_error;
+        let dur_v = duration;
+        let dims_v = video_dims;
+        let v_ref = video_ref;
+        sycamore::futures::spawn_local_scoped(async move {
+            gloo_timers::future::TimeoutFuture::new(50).await;
+            if !alive_init.get() {
+                return;
             }
-        }
-    });
+            if let Some(v) = v_ref
+                .try_get()
+                .and_then(|n| n.dyn_into::<web_sys::HtmlVideoElement>().ok())
+                && (v.ready_state() >= 1 || v.duration() > 0.0 || v.video_width() > 0)
+            {
+                let vw = v.video_width();
+                let vh = v.video_height();
+                if vw > 0 && vh > 0 {
+                    dims_v.set(Some((vw, vh)));
+                }
+                let d = v.duration();
+                if d > 0.0 && !d.is_nan() && !d.is_infinite() {
+                    dur_v.set(d);
+                }
+                is_loading_v.set(false);
+                is_error_v.set(false);
+            }
+        });
+    }
 
-    let url_for_fs = url.clone();
+    let url_for_fs = canonical_url.clone();
     let title_for_fs = title.clone();
     let title_for_error = title.clone();
 
+    let alive_play = alive.clone();
     let toggle_play = move || {
+        if !alive_play.get() || is_video_loading.get_untracked() || is_video_error.get_untracked() {
+            return;
+        }
         if let Some(video) = video_ref
             .try_get()
             .and_then(|n| n.dyn_into::<web_sys::HtmlVideoElement>().ok())
         {
-            if is_playing.get() {
+            if is_playing.get_untracked() {
                 let _ = video.pause();
             } else {
                 let _ = video.play();
@@ -436,7 +501,11 @@ pub fn InlineVideoPlayer(url: String, title: String, modal_ctx: UiModalContext) 
         }
     };
 
+    let alive_mute = alive.clone();
     let toggle_mute = move || {
+        if !alive_mute.get() {
+            return;
+        }
         if let Some(video) = video_ref
             .try_get()
             .and_then(|n| n.dyn_into::<web_sys::HtmlVideoElement>().ok())
@@ -447,11 +516,15 @@ pub fn InlineVideoPlayer(url: String, title: String, modal_ctx: UiModalContext) 
         }
     };
 
+    let alive_seek = alive.clone();
     let seek_to_ratio = move |ratio: f64| {
+        if !alive_seek.get() {
+            return;
+        }
         let video_elem = video_ref
             .try_get()
             .and_then(|n| n.dyn_into::<web_sys::HtmlVideoElement>().ok());
-        let mut dur = duration.get();
+        let mut dur = duration.get_untracked();
         if (dur <= 0.0 || dur.is_nan() || dur.is_infinite())
             && let Some(v) = &video_elem
         {
@@ -470,7 +543,11 @@ pub fn InlineVideoPlayer(url: String, title: String, modal_ctx: UiModalContext) 
         }
     };
 
+    let alive_scrub = alive.clone();
     let on_scrubber_pointer = move |client_x: f64| {
+        if !alive_scrub.get() {
+            return;
+        }
         if let Some(scrubber) = scrubber_ref
             .try_get()
             .and_then(|n| n.dyn_into::<web_sys::Element>().ok())
@@ -485,8 +562,12 @@ pub fn InlineVideoPlayer(url: String, title: String, modal_ctx: UiModalContext) 
         }
     };
 
+    let alive_fs = alive.clone();
     let open_fullscreen = move |e: web_sys::MouseEvent| {
         e.stop_propagation();
+        if !alive_fs.get() {
+            return;
+        }
         let cur = if let Some(video) = video_ref
             .try_get()
             .and_then(|n| n.dyn_into::<web_sys::HtmlVideoElement>().ok())
@@ -494,7 +575,7 @@ pub fn InlineVideoPlayer(url: String, title: String, modal_ctx: UiModalContext) 
             let _ = video.pause();
             video.current_time()
         } else {
-            current_time.get()
+            current_time.get_untracked()
         };
 
         modal_ctx
@@ -506,7 +587,11 @@ pub fn InlineVideoPlayer(url: String, title: String, modal_ctx: UiModalContext) 
             }));
     };
 
+    let alive_dims = alive.clone();
     let check_video_dims = move || {
+        if !alive_dims.get() {
+            return;
+        }
         if let Some(v) = video_ref
             .try_get()
             .and_then(|n| n.dyn_into::<web_sys::HtmlVideoElement>().ok())
@@ -523,9 +608,12 @@ pub fn InlineVideoPlayer(url: String, title: String, modal_ctx: UiModalContext) 
         }
     };
 
-    create_effect(move || {
-        active_video_src.track();
-        check_video_dims();
+    create_effect({
+        let check_video_dims = check_video_dims.clone();
+        move || {
+            active_video_src.track();
+            check_video_dims();
+        }
     });
 
     let card_class = move || {
@@ -578,83 +666,210 @@ pub fn InlineVideoPlayer(url: String, title: String, modal_ctx: UiModalContext) 
 
     let download_url = url.clone();
     let download_name = title.clone();
+    let toggle_play_stage = toggle_play.clone();
+    let toggle_play_center = toggle_play.clone();
+    let toggle_play_btn = toggle_play;
 
     view! {
         div(
-            class=card_class(),
-            style=card_style(),
-            on:mouseup=move |_| is_scrubbing.set(false),
-            on:touchend=move |_| is_scrubbing.set(false),
+            class=card_class,
+            style=card_style,
+            on:mouseup={
+                let alive = alive.clone();
+                move |_| {
+                    if alive.get() {
+                        is_scrubbing.set(false);
+                    }
+                }
+            },
+            on:touchend={
+                let alive = alive.clone();
+                move |_| {
+                    if alive.get() {
+                        is_scrubbing.set(false);
+                    }
+                }
+            },
         ) {
             div(
                 class="video-stage",
-                style=stage_style(),
+                style=stage_style,
                 on:click=move |e: web_sys::MouseEvent| {
                     e.stop_propagation();
-                    toggle_play();
+                    toggle_play_stage();
                 },
             ) {
                 video(
                     ref=video_ref,
                     class="chat-custom-video",
-                    src=active_video_src.get_clone(),
+                    src=move || active_video_src.get_clone(),
                     preload="auto",
                     playsinline=true,
-                    on:play=move |_| {
-                        check_video_dims();
-                        is_playing.set(true);
-                    },
-                    on:pause=move |_| is_playing.set(false),
-                    on:ended=move |_| is_playing.set(false),
-                    on:timeupdate=move |_| {
-                        if let Some(v) = video_ref
-                            .try_get()
-                            .and_then(|n| n.dyn_into::<web_sys::HtmlVideoElement>().ok())
-                        {
-                            let d = v.duration();
-                            if duration.get() <= 0.0 && d > 0.0 && !d.is_nan() && !d.is_infinite() {
-                                duration.set(d);
+                    on:play={
+                        let alive = alive.clone();
+                        let check_video_dims = check_video_dims.clone();
+                        move |_| {
+                            if !alive.get() {
+                                return;
                             }
-                            if !is_scrubbing.get() && !v.seeking() {
-                                current_time.set(v.current_time());
+                            check_video_dims();
+                            is_video_loading.set(false);
+                            is_video_error.set(false);
+                            is_playing.set(true);
+                        }
+                    },
+                    on:playing={
+                        let alive = alive.clone();
+                        let check_video_dims = check_video_dims.clone();
+                        move |_| {
+                            if !alive.get() {
+                                return;
+                            }
+                            check_video_dims();
+                            is_video_loading.set(false);
+                            is_video_error.set(false);
+                            is_playing.set(true);
+                        }
+                    },
+                    on:pause={
+                        let alive = alive.clone();
+                        move |_| {
+                            if alive.get() {
+                                is_playing.set(false);
                             }
                         }
                     },
-                    on:loadedmetadata=move |_| {
-                        check_video_dims();
-                        #[cfg(target_arch = "wasm32")]
-                        if let Some(v) = video_ref
-                            .try_get()
-                            .and_then(|n| n.dyn_into::<web_sys::HtmlElement>().ok())
-                        {
-                            if let Some(closest_list) = v.closest(".messages-list").ok().flatten() {
-                                if let Ok(list_el) = closest_list.dyn_into::<web_sys::HtmlElement>() {
-                                    let sh = list_el.scroll_height();
-                                    let ch = list_el.client_height();
-                                    let st = list_el.scroll_top();
-                                    if (sh - ch - st).abs() <= 120 {
-                                        list_el.set_scroll_top(sh - ch);
-                                    }
+                    on:ended={
+                        let alive = alive.clone();
+                        move |_| {
+                            if alive.get() {
+                                is_playing.set(false);
+                            }
+                        }
+                    },
+                    on:timeupdate={
+                        let alive = alive.clone();
+                        move |_| {
+                            if !alive.get() {
+                                return;
+                            }
+                            if let Some(v) = video_ref
+                                .try_get()
+                                .and_then(|n| n.dyn_into::<web_sys::HtmlVideoElement>().ok())
+                            {
+                                let d = v.duration();
+                                if duration.get_untracked() <= 0.0
+                                    && d > 0.0
+                                    && !d.is_nan()
+                                    && !d.is_infinite()
+                                {
+                                    duration.set(d);
+                                }
+                                if is_video_loading.get_untracked() {
+                                    is_video_loading.set(false);
+                                    is_video_error.set(false);
+                                }
+                                if !is_scrubbing.get_untracked() && !v.seeking() {
+                                    current_time.set(v.current_time());
                                 }
                             }
                         }
                     },
-                    on:loadeddata=move |_| {
-                        check_video_dims();
-                        is_video_loading.set(false);
-                        is_video_error.set(false);
+                    on:loadedmetadata={
+                        let alive = alive.clone();
+                        let check_video_dims = check_video_dims.clone();
+                        move |_| {
+                            if !alive.get() {
+                                return;
+                            }
+                            check_video_dims();
+                            retry_count.set(0);
+                            is_video_loading.set(false);
+                            is_video_error.set(false);
+                            #[cfg(target_arch = "wasm32")]
+                            if let Some(v) = video_ref
+                                .try_get()
+                                .and_then(|n| n.dyn_into::<web_sys::HtmlElement>().ok())
+                            {
+                                scroll_messages_list_if_near_bottom(&v);
+                            }
+                        }
                     },
-                    on:durationchange=move |_| {
-                        check_video_dims();
+                    on:loadeddata={
+                        let alive = alive.clone();
+                        let check_video_dims = check_video_dims.clone();
+                        move |_| {
+                            if !alive.get() {
+                                return;
+                            }
+                            check_video_dims();
+                            retry_count.set(0);
+                            is_video_loading.set(false);
+                            is_video_error.set(false);
+                        }
                     },
-                    on:canplay=move |_| {
-                        check_video_dims();
-                        is_video_loading.set(false);
-                        is_video_error.set(false);
+                    on:durationchange={
+                        let alive = alive.clone();
+                        let check_video_dims = check_video_dims.clone();
+                        move |_| {
+                            if alive.get() {
+                                check_video_dims();
+                            }
+                        }
                     },
-                    on:error=move |_| {
-                        is_video_loading.set(false);
-                        is_video_error.set(true);
+                    on:canplay={
+                        let alive = alive.clone();
+                        let check_video_dims = check_video_dims.clone();
+                        move |_| {
+                            if !alive.get() {
+                                return;
+                            }
+                            check_video_dims();
+                            retry_count.set(0);
+                            is_video_loading.set(false);
+                            is_video_error.set(false);
+                        }
+                    },
+                    on:canplaythrough={
+                        let alive = alive.clone();
+                        let check_video_dims = check_video_dims.clone();
+                        move |_| {
+                            if !alive.get() {
+                                return;
+                            }
+                            check_video_dims();
+                            retry_count.set(0);
+                            is_video_loading.set(false);
+                            is_video_error.set(false);
+                        }
+                    },
+                    on:error={
+                        let alive = alive.clone();
+                        move |_| {
+                            if !alive.get() {
+                                return;
+                            }
+                            let count = retry_count.get_untracked();
+                            if count < 2 {
+                                retry_count.set(count + 1);
+                                let alive_retry = alive.clone();
+                                wasm_bindgen_futures::spawn_local(async move {
+                                    gloo_timers::future::TimeoutFuture::new(500).await;
+                                    if !alive_retry.get() {
+                                        return;
+                                    }
+                                    if let Some(v) = video_ref
+                                        .try_get()
+                                        .and_then(|n| n.dyn_into::<web_sys::HtmlVideoElement>().ok())
+                                    {
+                                        v.load();
+                                    }
+                                });
+                            } else {
+                                is_video_loading.set(false);
+                                is_video_error.set(true);
+                            }
+                        }
                     },
                 )
                 (move || if is_video_loading.get() {
@@ -667,7 +882,21 @@ pub fn InlineVideoPlayer(url: String, title: String, modal_ctx: UiModalContext) 
                 } else if is_video_error.get() {
                     let vid_title = title_for_error.clone();
                     view! {
-                        div(class="chat-media-placeholder chat-media-error-card video-overlay") {
+                        div(
+                            class="chat-media-placeholder chat-media-error-card video-overlay",
+                            on:click=move |e: web_sys::MouseEvent| {
+                                e.stop_propagation();
+                                is_video_error.set(false);
+                                is_video_loading.set(true);
+                                retry_count.set(0);
+                                if let Some(v) = video_ref
+                                    .try_get()
+                                    .and_then(|n| n.dyn_into::<web_sys::HtmlVideoElement>().ok())
+                                {
+                                    v.load();
+                                }
+                            },
+                        ) {
                             div(class="chat-media-error-icon") {
                                 svg(
                                     viewBox="0 0 24 24",
@@ -684,17 +913,19 @@ pub fn InlineVideoPlayer(url: String, title: String, modal_ctx: UiModalContext) 
                                 }
                             }
                             span(class="chat-media-error-title") { (vid_title) }
-                            span(class="chat-media-error-badge") { "Видео недоступно офлайн" }
+                            span(class="chat-media-error-badge") { "Ошибка загрузки (нажмите для повтора)" }
                         }
                     }
                 } else {
                     view! {}
                 })
                 (move || if !is_video_loading.get() && !is_video_error.get() {
+                    let toggle_play = toggle_play_center.clone();
                     view! {
                         button(
                             r#type="button",
                             class="video-center-play-btn",
+                            aria-label="Воспроизвести видео",
                             on:click=move |e: web_sys::MouseEvent| {
                                 e.stop_propagation();
                                 toggle_play();
@@ -713,35 +944,50 @@ pub fn InlineVideoPlayer(url: String, title: String, modal_ctx: UiModalContext) 
                 div(
                     ref=scrubber_ref,
                     class="video-scrubber-track",
-                    on:mousedown=move |e: web_sys::MouseEvent| {
-                        e.stop_propagation();
-                        is_scrubbing.set(true);
-                        on_scrubber_pointer(e.client_x() as f64);
-                    },
-                    on:click=move |e: web_sys::MouseEvent| {
-                        e.stop_propagation();
-                        on_scrubber_pointer(e.client_x() as f64);
-                    },
-                    on:mousemove=move |e: web_sys::MouseEvent| {
-                        if is_scrubbing.get() {
+                    on:mousedown={
+                        let on_scrubber_pointer = on_scrubber_pointer.clone();
+                        move |e: web_sys::MouseEvent| {
+                            e.stop_propagation();
+                            is_scrubbing.set(true);
                             on_scrubber_pointer(e.client_x() as f64);
                         }
                     },
-                    on:mouseup=move |_| is_scrubbing.set(false),
-                    on:touchstart=move |e: web_sys::TouchEvent| {
-                        if let Some(touch) = e.touches().item(0) {
-                            is_scrubbing.set(true);
-                            on_scrubber_pointer(touch.client_x() as f64);
+                    on:click={
+                        let on_scrubber_pointer = on_scrubber_pointer.clone();
+                        move |e: web_sys::MouseEvent| {
+                            e.stop_propagation();
+                            on_scrubber_pointer(e.client_x() as f64);
                         }
                     },
-                    on:touchmove=move |e: web_sys::TouchEvent| {
-                        if let Some(touch) = e.touches().item(0) {
-                            on_scrubber_pointer(touch.client_x() as f64);
+                    on:mousemove={
+                        let on_scrubber_pointer = on_scrubber_pointer.clone();
+                        move |e: web_sys::MouseEvent| {
+                            if is_scrubbing.get() {
+                                on_scrubber_pointer(e.client_x() as f64);
+                            }
+                        }
+                    },
+                    on:mouseup=move |_| is_scrubbing.set(false),
+                    on:touchstart={
+                        let on_scrubber_pointer = on_scrubber_pointer.clone();
+                        move |e: web_sys::TouchEvent| {
+                            if let Some(touch) = e.touches().item(0) {
+                                is_scrubbing.set(true);
+                                on_scrubber_pointer(touch.client_x() as f64);
+                            }
+                        }
+                    },
+                    on:touchmove={
+                        let on_scrubber_pointer = on_scrubber_pointer.clone();
+                        move |e: web_sys::TouchEvent| {
+                            if let Some(touch) = e.touches().item(0) {
+                                on_scrubber_pointer(touch.client_x() as f64);
+                            }
                         }
                     },
                     on:touchend=move |_| is_scrubbing.set(false),
                 ) {
-                    div(class="video-scrubber-fill", style=fill_style()) {
+                    div(class="video-scrubber-fill", style=fill_style) {
                         div(class="video-scrubber-thumb")
                     }
                 }
@@ -750,9 +996,10 @@ pub fn InlineVideoPlayer(url: String, title: String, modal_ctx: UiModalContext) 
                         button(
                             r#type="button",
                             class="video-btn video-play-toggle",
+                            aria-label=move || if is_playing.get() { "Пауза" } else { "Воспроизвести" },
                             on:click=move |e: web_sys::MouseEvent| {
                                 e.stop_propagation();
-                                toggle_play();
+                                toggle_play_btn();
                             },
                         ) {
                             (move || if is_playing.get() {
@@ -771,15 +1018,16 @@ pub fn InlineVideoPlayer(url: String, title: String, modal_ctx: UiModalContext) 
                             })
                         }
                         div(class="video-time-display") {
-                            span(class="video-time-current") { (cur_time_str()) }
+                            span(class="video-time-current") { (cur_time_str) }
                             span(class="video-time-divider") { "/" }
-                            span(class="video-time-duration") { (dur_time_str()) }
+                            span(class="video-time-duration") { (dur_time_str) }
                         }
                     }
                     div(class="video-controls-right") {
                         button(
                             r#type="button",
                             class="video-btn video-volume-toggle",
+                            aria-label=move || if is_muted.get() { "Включить звук" } else { "Выключить звук" },
                             on:click=move |e: web_sys::MouseEvent| {
                                 e.stop_propagation();
                                 toggle_mute();
@@ -805,6 +1053,7 @@ pub fn InlineVideoPlayer(url: String, title: String, modal_ctx: UiModalContext) 
                         button(
                             r#type="button",
                             class="video-btn video-fullscreen-toggle",
+                            aria-label="Полноэкранный режим",
                             on:click=open_fullscreen,
                         ) {
                             svg(viewBox="0 0 24 24", fill="none", stroke="currentColor", stroke-width="2", stroke-linecap="round", stroke-linejoin="round") {
@@ -1168,6 +1417,7 @@ pub fn FullscreenVideoModal(
     let video_ref = create_node_ref();
     let scrubber_ref = create_node_ref();
 
+    let alive = create_alive_flag();
     let is_playing = create_signal(true);
     let is_muted = create_signal(false);
     let current_time = create_signal(active.initial_time);
@@ -1181,17 +1431,25 @@ pub fn FullscreenVideoModal(
 
     let reset_activity = {
         let timer_cell = timer_cell.clone();
+        let alive = alive.clone();
         move || {
-            if is_closing.get() {
+            if !alive.get() || is_closing.get_untracked() {
                 return;
             }
             is_controls_visible.set(true);
             if let Ok(mut cell) = timer_cell.try_borrow_mut() {
                 *cell = None;
-                if is_playing.get() && !is_scrubbing.get() {
+                if is_playing.get_untracked() && !is_scrubbing.get_untracked() {
                     let cell_inner = timer_cell.clone();
+                    let alive_timer = alive.clone();
                     *cell = Some(gloo_timers::callback::Timeout::new(2500, move || {
-                        if !is_closing.get() && is_playing.get() && !is_scrubbing.get() {
+                        if !alive_timer.get() {
+                            return;
+                        }
+                        if !is_closing.get_untracked()
+                            && is_playing.get_untracked()
+                            && !is_scrubbing.get_untracked()
+                        {
                             is_controls_visible.set(false);
                         }
                         if let Ok(mut c) = cell_inner.try_borrow_mut() {
@@ -1214,8 +1472,9 @@ pub fn FullscreenVideoModal(
 
     let close_modal = {
         let timer_cell = timer_cell.clone();
+        let alive = alive.clone();
         move || {
-            if is_closing.get() {
+            if !alive.get() || is_closing.get_untracked() {
                 return;
             }
             is_closing.set(true);
@@ -1324,9 +1583,10 @@ pub fn FullscreenVideoModal(
     {
         if let Some(window) = web_sys::window() {
             let close_esc = close_modal.clone();
+            let alive_esc = alive.clone();
             let on_keydown = wasm_bindgen::closure::Closure::<dyn Fn(web_sys::KeyboardEvent)>::wrap(
                 Box::new(move |e: web_sys::KeyboardEvent| {
-                    if e.key() == "Escape" {
+                    if alive_esc.get() && e.key() == "Escape" {
                         close_esc();
                     }
                 }) as Box<dyn Fn(web_sys::KeyboardEvent)>,
@@ -1357,7 +1617,9 @@ pub fn FullscreenVideoModal(
     let cur_time_str = move || format_time(current_time.get());
     let dur_time_str = move || format_time(duration.get());
 
-    let download_url = active.url.clone();
+    let canonical_url = resolve_canonical_media_url(&active.url);
+
+    let download_url = canonical_url.clone();
     let download_name = active.title.clone();
 
     let overlay_class = move || {
@@ -1376,7 +1638,7 @@ pub fn FullscreenVideoModal(
 
     view! {
         div(
-            class=overlay_class(),
+            class=overlay_class,
             on:click={
                 let close_modal = close_modal.clone();
                 move |e: web_sys::MouseEvent| {
@@ -1491,7 +1753,7 @@ pub fn FullscreenVideoModal(
                 video(
                     ref=video_ref,
                     class="fullscreen-theater-video",
-                    src=active.url,
+                    src=canonical_url,
                     autoplay=true,
                     playsinline=true,
                     preload="auto",
@@ -1576,7 +1838,7 @@ pub fn FullscreenVideoModal(
                         toggle_play_video();
                     },
                 )
-                (if !is_playing.get() {
+                (move || if !is_playing.get() {
                     let toggle_play = toggle_play_center.clone();
                     view! {
                         button(
@@ -1679,7 +1941,7 @@ pub fn FullscreenVideoModal(
                         move |_| end_scrub()
                     },
                 ) {
-                    div(class="video-scrubber-fill", style=fill_style()) {
+                    div(class="video-scrubber-fill", style=fill_style) {
                         div(class="video-scrubber-thumb")
                     }
                 }
@@ -1688,7 +1950,7 @@ pub fn FullscreenVideoModal(
                         button(
                             r#type="button",
                             class="video-btn video-play-toggle",
-                            aria-label=if is_playing.get() { "Пауза" } else { "Воспроизвести" },
+                            aria-label=move || if is_playing.get() { "Пауза" } else { "Воспроизвести" },
                             on:click=move |e: web_sys::MouseEvent| {
                                 e.stop_propagation();
                                 toggle_play_btn();
@@ -1710,16 +1972,16 @@ pub fn FullscreenVideoModal(
                             })
                         }
                         div(class="video-time-display") {
-                            span(class="video-time-current") { (cur_time_str()) }
+                            span(class="video-time-current") { (cur_time_str) }
                             span(class="video-time-divider") { "/" }
-                            span(class="video-time-duration") { (dur_time_str()) }
+                            span(class="video-time-duration") { (dur_time_str) }
                         }
                     }
                     div(class="video-controls-right") {
                         button(
                             r#type="button",
                             class="video-btn video-volume-toggle",
-                            aria-label=if is_muted.get() { "Включить звук" } else { "Выключить звук" },
+                            aria-label=move || if is_muted.get() { "Включить звук" } else { "Выключить звук" },
                             on:click={
                                 let toggle_mute = toggle_mute.clone();
                                 move |e: web_sys::MouseEvent| {

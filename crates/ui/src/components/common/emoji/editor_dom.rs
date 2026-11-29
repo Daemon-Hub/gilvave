@@ -27,49 +27,47 @@ fn serialize_node_inner(node: &web_sys::Node, out: &mut String) {
         return;
     }
 
-    if node_type == web_sys::Node::ELEMENT_NODE {
-        if let Ok(el) = node.clone().dyn_into::<web_sys::Element>() {
-            let tag = el.tag_name().to_uppercase();
-            if tag == "IMG" {
-                if let Some(emoji) = el.get_attribute("data-emoji") {
-                    if let Some(pack) = el.get_attribute("data-pack") {
-                        if !pack.is_empty() {
-                            use std::fmt::Write;
-                            let _ = write!(out, "<e:{pack}:{emoji}>");
-                            return;
-                        }
-                    }
-                    out.push_str(&emoji);
-                } else if el.class_list().contains("chat-message-image")
-                    || el.class_list().contains("chat-preview-image")
-                    || el.has_attribute("data-filename")
+    if node_type == web_sys::Node::ELEMENT_NODE
+        && let Ok(el) = node.clone().dyn_into::<web_sys::Element>()
+    {
+        let tag = el.tag_name().to_uppercase();
+        if tag == "IMG" {
+            if let Some(emoji) = el.get_attribute("data-emoji") {
+                if let Some(pack) = el.get_attribute("data-pack")
+                    && !pack.is_empty()
                 {
-                    let alt = el
-                        .get_attribute("alt")
-                        .unwrap_or_else(|| "image".to_string());
-                    let src = el
-                        .dyn_ref::<web_sys::HtmlImageElement>()
-                        .map(|i| i.src())
-                        .or_else(|| el.get_attribute("src"))
-                        .unwrap_or_default();
-                    if !src.is_empty() {
-                        use std::fmt::Write;
-                        let _ = write!(out, "![{alt}]({src})");
-                    } else if let Some(alt_attr) = el.get_attribute("alt") {
-                        out.push_str(&alt_attr);
-                    }
-                } else if let Some(alt) = el.get_attribute("alt") {
-                    out.push_str(&alt);
+                    use std::fmt::Write;
+                    let _ = write!(out, "<e:{pack}:{emoji}>");
+                    return;
                 }
-                return;
-            } else if tag == "BR" {
-                out.push('\n');
-                return;
-            } else if tag == "DIV" || tag == "P" {
-                if !out.is_empty() && !out.ends_with('\n') {
-                    out.push('\n');
+                out.push_str(&emoji);
+            } else if el.class_list().contains("chat-message-image")
+                || el.class_list().contains("chat-preview-image")
+                || el.has_attribute("data-filename")
+            {
+                let alt = el
+                    .get_attribute("alt")
+                    .unwrap_or_else(|| "image".to_string());
+                let src = el
+                    .dyn_ref::<web_sys::HtmlImageElement>()
+                    .map(|i| i.src())
+                    .or_else(|| el.get_attribute("src"))
+                    .unwrap_or_default();
+                if !src.is_empty() {
+                    use std::fmt::Write;
+                    let _ = write!(out, "![{alt}]({src})");
+                } else if let Some(alt_attr) = el.get_attribute("alt") {
+                    out.push_str(&alt_attr);
                 }
+            } else if let Some(alt) = el.get_attribute("alt") {
+                out.push_str(&alt);
             }
+            return;
+        } else if tag == "BR" {
+            out.push('\n');
+            return;
+        } else if (tag == "DIV" || tag == "P") && !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
         }
     }
 
@@ -113,41 +111,40 @@ pub fn insert_emoji_into_editor(
     let _ = img.set_attribute("title", emoji_title);
     let _ = img.set_attribute("draggable", "false");
 
-    if let Ok(Some(selection)) = window.get_selection() {
-        if selection.range_count() > 0 {
-            if let Ok(range) = selection.get_range_at(0) {
-                let mut common_parent = range.common_ancestor_container().ok();
-                let mut is_inside = false;
-                while let Some(parent) = common_parent {
-                    if parent == *editor.as_ref() {
-                        is_inside = true;
-                        break;
-                    }
-                    common_parent = parent.parent_node();
-                }
+    if let Ok(Some(selection)) = window.get_selection()
+        && selection.range_count() > 0
+        && let Ok(range) = selection.get_range_at(0)
+    {
+        let mut common_parent = range.common_ancestor_container().ok();
+        let mut is_inside = false;
+        while let Some(parent) = common_parent {
+            if parent == *editor.as_ref() {
+                is_inside = true;
+                break;
+            }
+            common_parent = parent.parent_node();
+        }
 
-                if is_inside {
-                    let _ = range.delete_contents();
-                    if range.insert_node(&img).is_ok() {
-                        let _ = range.set_start_after(&img);
-                        let _ = range.set_end_after(&img);
-                        selection.remove_all_ranges().ok();
-                        selection.add_range(&range).ok();
-                        return;
-                    }
-                }
+        if is_inside {
+            let _ = range.delete_contents();
+            if range.insert_node(&img).is_ok() {
+                let _ = range.set_start_after(&img);
+                let _ = range.set_end_after(&img);
+                selection.remove_all_ranges().ok();
+                selection.add_range(&range).ok();
+                return;
             }
         }
     }
 
     let _ = editor.append_child(&img);
-    if let Ok(Some(selection)) = window.get_selection() {
-        if let Ok(range) = document.create_range() {
-            let _ = range.set_start_after(&img);
-            let _ = range.set_end_after(&img);
-            let _ = selection.remove_all_ranges();
-            let _ = selection.add_range(&range);
-        }
+    if let Ok(Some(selection)) = window.get_selection()
+        && let Ok(range) = document.create_range()
+    {
+        let _ = range.set_start_after(&img);
+        let _ = range.set_end_after(&img);
+        let _ = selection.remove_all_ranges();
+        let _ = selection.add_range(&range);
     }
 }
 
@@ -210,19 +207,20 @@ fn append_text_with_images_to_fragment(
                 && let Some(paren_end) = after_bracket.find(')')
             {
                 let url = &after_bracket[1..paren_end];
-                if let Ok(img_node) = document.create_element("img") {
-                    if let Ok(img) = img_node.dyn_into::<web_sys::HtmlImageElement>() {
-                        img.set_class_name("chat-message-image chat-preview-image");
-                        img.set_src(url);
-                        let _ = img.set_attribute("src", url);
-                        let _ = img.set_attribute("alt", alt);
-                        let _ = img.set_attribute("data-filename", alt);
-                        let _ = img.set_attribute("draggable", "false");
-                        let _ = fragment.append_child(&img);
-                    }
+                if gilvave_core::files::is_safe_url(url, true)
+                    && let Ok(img_node) = document.create_element("img")
+                    && let Ok(img) = img_node.dyn_into::<web_sys::HtmlImageElement>()
+                {
+                    img.set_class_name("chat-message-image chat-preview-image");
+                    img.set_src(url);
+                    let _ = img.set_attribute("src", url);
+                    let _ = img.set_attribute("alt", alt);
+                    let _ = img.set_attribute("data-filename", alt);
+                    let _ = img.set_attribute("draggable", "false");
+                    let _ = fragment.append_child(&img);
+                    remaining = &after_bracket[paren_end + 1..];
+                    continue;
                 }
-                remaining = &after_bracket[paren_end + 1..];
-                continue;
             }
         }
 
@@ -230,10 +228,10 @@ fn append_text_with_images_to_fragment(
         let chunk = &remaining[..next_img];
         let lines: Vec<&str> = chunk.split('\n').collect();
         for (idx, line) in lines.iter().enumerate() {
-            if idx > 0 {
-                if let Ok(br) = document.create_element("br") {
-                    let _ = fragment.append_child(&br);
-                }
+            if idx > 0
+                && let Ok(br) = document.create_element("br")
+            {
+                let _ = fragment.append_child(&br);
             }
             if !line.is_empty() {
                 let text_node = document.create_text_node(line);
@@ -269,46 +267,45 @@ pub fn insert_text_into_editor(editor: &web_sys::Element, text: &str) {
                 name,
                 pack,
             } => {
-                if let Ok(img_node) = document.create_element("img") {
-                    if let Ok(img) = img_node.dyn_into::<web_sys::HtmlImageElement>() {
-                        img.set_class_name("chat-inline-emoji");
-                        img.set_src(&url);
-                        let _ = img.set_attribute("alt", &char);
-                        let _ = img.set_attribute("data-emoji", &char);
-                        if let Some(p) = pack {
-                            let _ = img.set_attribute("data-pack", p.as_str());
-                        }
-                        let _ = img.set_attribute("title", &name);
-                        let _ = img.set_attribute("draggable", "false");
-                        let _ = fragment.append_child(&img);
+                if let Ok(img_node) = document.create_element("img")
+                    && let Ok(img) = img_node.dyn_into::<web_sys::HtmlImageElement>()
+                {
+                    img.set_class_name("chat-inline-emoji");
+                    img.set_src(&url);
+                    let _ = img.set_attribute("alt", &char);
+                    let _ = img.set_attribute("data-emoji", &char);
+                    if let Some(p) = pack {
+                        let _ = img.set_attribute("data-pack", p.as_str());
                     }
+                    let _ = img.set_attribute("title", &name);
+                    let _ = img.set_attribute("draggable", "false");
+                    let _ = fragment.append_child(&img);
                 }
             }
         }
     }
 
-    if let Ok(Some(selection)) = window.get_selection() {
-        if selection.range_count() > 0 {
-            if let Ok(range) = selection.get_range_at(0) {
-                let mut common_parent = range.common_ancestor_container().ok();
-                let mut is_inside = false;
-                while let Some(parent) = common_parent {
-                    if parent == *editor.as_ref() {
-                        is_inside = true;
-                        break;
-                    }
-                    common_parent = parent.parent_node();
-                }
+    if let Ok(Some(selection)) = window.get_selection()
+        && selection.range_count() > 0
+        && let Ok(range) = selection.get_range_at(0)
+    {
+        let mut common_parent = range.common_ancestor_container().ok();
+        let mut is_inside = false;
+        while let Some(parent) = common_parent {
+            if parent == *editor.as_ref() {
+                is_inside = true;
+                break;
+            }
+            common_parent = parent.parent_node();
+        }
 
-                if is_inside {
-                    let _ = range.delete_contents();
-                    if range.insert_node(&fragment).is_ok() {
-                        range.collapse_with_to_start(false);
-                        selection.remove_all_ranges().ok();
-                        selection.add_range(&range).ok();
-                        return;
-                    }
-                }
+        if is_inside {
+            let _ = range.delete_contents();
+            if range.insert_node(&fragment).is_ok() {
+                range.collapse_with_to_start(false);
+                selection.remove_all_ranges().ok();
+                selection.add_range(&range).ok();
+                return;
             }
         }
     }
@@ -337,17 +334,15 @@ pub fn sync_editor_content(_editor: &web_sys::Element, _text: &str) {}
 #[cfg(target_arch = "wasm32")]
 pub fn focus_editor_at_end(editor: &web_sys::HtmlElement) {
     let _ = editor.focus();
-    if let Some(window) = web_sys::window() {
-        if let Ok(Some(selection)) = window.get_selection() {
-            if let Some(doc) = window.document() {
-                if let Ok(range) = doc.create_range() {
-                    let _ = range.select_node_contents(editor);
-                    let _ = range.collapse_with_to_start(false);
-                    let _ = selection.remove_all_ranges();
-                    let _ = selection.add_range(&range);
-                }
-            }
-        }
+    if let Some(window) = web_sys::window()
+        && let Ok(Some(selection)) = window.get_selection()
+        && let Some(doc) = window.document()
+        && let Ok(range) = doc.create_range()
+    {
+        let _ = range.select_node_contents(editor);
+        range.collapse_with_to_start(false);
+        let _ = selection.remove_all_ranges();
+        let _ = selection.add_range(&range);
     }
 }
 

@@ -198,6 +198,96 @@ pub fn extract_file_ids_from_text(text: &str) -> Vec<FileId> {
     ids
 }
 
+/// Extracts normalized `(scheme, host, effective_port)` for HTTP/HTTPS origin comparison.
+/// Rejects userinfo (`@`), empty hosts, and malformed authorities.
+pub fn parse_http_origin(url: &str) -> Option<(String, String, u16)> {
+    let trimmed = url.trim();
+    let (scheme, rest) = trimmed.split_once("://")?;
+    let scheme_lower = scheme.to_ascii_lowercase();
+    let default_port = match scheme_lower.as_str() {
+        "http" => 80u16,
+        "https" => 443u16,
+        _ => return None,
+    };
+
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+
+    let (host, port) = if let Some(after_open) = authority.strip_prefix('[') {
+        let close_idx = after_open.find(']')?;
+        let ipv6_host = &authority[..=close_idx + 1];
+        let rem = &after_open[close_idx + 1..];
+        let port = if rem.is_empty() {
+            default_port
+        } else {
+            let port_str = rem.strip_prefix(':')?;
+            port_str.parse::<u16>().ok()?
+        };
+        (ipv6_host.to_ascii_lowercase(), port)
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        if h.contains(':') {
+            return None;
+        }
+        let port = p.parse::<u16>().ok()?;
+        (h.to_ascii_lowercase(), port)
+    } else {
+        (authority.to_ascii_lowercase(), default_port)
+    };
+
+    if host.is_empty() {
+        return None;
+    }
+
+    Some((scheme_lower, host, port))
+}
+
+/// Returns `true` only when `candidate_url` shares the exact scheme, host, and port with `base_url`.
+#[must_use]
+pub fn is_same_http_origin(candidate_url: &str, base_url: &str) -> bool {
+    match (
+        parse_http_origin(candidate_url),
+        parse_http_origin(base_url),
+    ) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Validates external/internal URLs before embedding them into DOM links, images, or markdown.
+/// Blocks dangerous schemes (`javascript:`, `data:`, `vbscript:`, etc.) and ASCII control characters.
+#[must_use]
+pub fn is_safe_url(raw_url: &str, allow_blob: bool) -> bool {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7F) {
+        return false;
+    }
+
+    if trimmed.starts_with('/') && !trimmed.starts_with("//") {
+        return true;
+    }
+    if trimmed.starts_with('#') {
+        return true;
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:")
+        || lower.starts_with("file:")
+        || lower.starts_with("file_id:")
+    {
+        return true;
+    }
+
+    allow_blob && lower.starts_with("blob:")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -317,8 +407,8 @@ mod tests {
 
     #[test]
     fn test_extract_file_ids_from_text() {
-        let id1 = FileId::default();
-        let id2 = FileId::default();
+        let id1 = FileId::new();
+        let id2 = FileId::new();
         let text = format!(
             "Check this [doc](file:{id1}) and image ![img](http://localhost/images/user/{id2}.png)"
         );
@@ -326,5 +416,40 @@ mod tests {
         assert_eq!(ids.len(), 2);
         assert!(ids.contains(&id1));
         assert!(ids.contains(&id2));
+    }
+
+    #[test]
+    fn test_same_http_origin_and_safe_url() {
+        assert!(is_same_http_origin(
+            "https://127.0.0.1:3131/files/abc",
+            "https://127.0.0.1:3131"
+        ));
+        assert!(is_same_http_origin(
+            "https://Example.COM:443/files/1",
+            "https://example.com"
+        ));
+        assert!(!is_same_http_origin(
+            "https://127.0.0.1:3131.evil.com/files/abc",
+            "https://127.0.0.1:3131"
+        ));
+        assert!(!is_same_http_origin(
+            "https://127.0.0.1:3131@evil.com/files/abc",
+            "https://127.0.0.1:3131"
+        ));
+        assert!(!is_same_http_origin(
+            "http://127.0.0.1:3131/files/abc",
+            "https://127.0.0.1:3131"
+        ));
+
+        assert!(is_safe_url("https://gilvave.com/x", false));
+        assert!(is_safe_url("/files/123", false));
+        assert!(is_safe_url("blob:https://127.0.0.1/abc", true));
+        assert!(!is_safe_url("blob:https://127.0.0.1/abc", false));
+        assert!(!is_safe_url("javascript:alert(1)", false));
+        assert!(!is_safe_url("java\nscript:alert(1)", true));
+        assert!(!is_safe_url(
+            "data:text/html,<script>alert(1)</script>",
+            true
+        ));
     }
 }

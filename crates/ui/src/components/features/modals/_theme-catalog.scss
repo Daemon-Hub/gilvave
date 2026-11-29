@@ -275,7 +275,7 @@
         border-radius: $radius-sm;
         padding: 12px 14px;
         resize: vertical;
-        outline: none;
+        @include focus-visible-ring;
         box-sizing: border-box;
         @include scrollbar(6px, $color-white-alpha-18);
 

@@ -3,6 +3,7 @@ use gilvave_core::{
         command::{CommandArgs, CommandResponse, CommandResult},
         messages::MessageView,
         servers::{ChannelView, ServerSmallPart},
+        users::friends::FriendView,
     },
     ids::{ChannelId, MessageId, ServerId},
 };
@@ -55,6 +56,11 @@ impl CacheService {
         let _ = invoke_command(cmd.to_json()).await;
     }
 
+    pub async fn clear_cached_messages(channel_id: ChannelId) {
+        let cmd = CommandArgs::ClearCachedMessages { channel_id };
+        let _ = invoke_command(cmd.to_json()).await;
+    }
+
     pub async fn get_cached_servers() -> Vec<ServerSmallPart> {
         let cmd = CommandArgs::GetCachedServers;
         match invoke_command(cmd.to_json()).await {
@@ -81,6 +87,19 @@ impl CacheService {
             server_id,
             channels,
         };
+        let _ = invoke_command(cmd.to_json()).await;
+    }
+
+    pub async fn get_cached_friends() -> Vec<FriendView> {
+        let cmd = CommandArgs::GetCachedFriends;
+        match invoke_command(cmd.to_json()).await {
+            CommandResult::Ok(CommandResponse::GetCachedFriends(friends)) => friends,
+            _ => Vec::new(),
+        }
+    }
+
+    pub async fn sync_cached_friends(friends: Vec<FriendView>) {
+        let cmd = CommandArgs::SyncCachedFriends { friends };
         let _ = invoke_command(cmd.to_json()).await;
     }
 }

@@ -15,7 +15,18 @@ pub mod files;
 pub mod servers;
 pub mod users;
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 static REFRESH_MUTEX: futures_util::lock::Mutex<()> = futures_util::lock::Mutex::new(());
+static REFRESH_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn bump_refresh_epoch() {
+    REFRESH_EPOCH.fetch_add(1, Ordering::Release);
+}
+
+pub(super) fn current_refresh_epoch() -> u64 {
+    REFRESH_EPOCH.load(Ordering::Acquire)
+}
 
 pub struct Api;
 
@@ -147,24 +158,41 @@ impl Api {
         Ok(response)
     }
 
+    async fn refresh_token_after_401(
+        auth_token: Option<&str>,
+        epoch_before: u64,
+    ) -> Option<String> {
+        let _guard = REFRESH_MUTEX.lock().await;
+        let current_token = Self::fetch_access_token().await;
+        let epoch_now = current_refresh_epoch();
+
+        // Another request refreshed tokens (desktop keyring OR web HttpOnly cookie) while waiting
+        if epoch_now != epoch_before
+            || (!current_token.is_empty() && current_token != auth_token.unwrap_or_default())
+        {
+            return Some(current_token);
+        }
+
+        if Box::pin(Self::update_tokens()).await.is_ok() {
+            return Some(Self::fetch_access_token().await);
+        }
+
+        None
+    }
+
     pub async fn request_multipart(
         method: &str,
         url: &str,
         form_data: &web_sys::FormData,
         auth_token: Option<&str>,
     ) -> Result<web_sys::Response, ErrorInfo> {
+        let epoch_before = current_refresh_epoch();
         let response = Self::send_multipart_once(method, url, form_data, auth_token).await?;
-        if response.status() == 401 && auth_token.is_some() {
-            let _guard = REFRESH_MUTEX.lock().await;
-            let current_token = Self::fetch_access_token().await;
-            if !current_token.is_empty() && current_token != auth_token.unwrap_or_default() {
-                return Self::send_multipart_once(method, url, form_data, Some(&current_token))
-                    .await;
-            }
-            if Box::pin(Self::update_tokens()).await.is_ok() {
-                let new_token = Self::fetch_access_token().await;
-                return Self::send_multipart_once(method, url, form_data, Some(&new_token)).await;
-            }
+        if response.status() == 401
+            && auth_token.is_some()
+            && let Some(new_token) = Self::refresh_token_after_401(auth_token, epoch_before).await
+        {
+            return Self::send_multipart_once(method, url, form_data, Some(&new_token)).await;
         }
         Ok(response)
     }
@@ -176,17 +204,13 @@ impl Api {
         auth_token: Option<&str>,
     ) -> Result<web_sys::Response, ErrorInfo> {
         let body_json = body.to_json()?;
+        let epoch_before = current_refresh_epoch();
         let response = Self::send_once(method, url, &body_json, auth_token).await?;
-        if response.status() == 401 && auth_token.is_some() {
-            let _guard = REFRESH_MUTEX.lock().await;
-            let current_token = Self::fetch_access_token().await;
-            if !current_token.is_empty() && current_token != auth_token.unwrap_or_default() {
-                return Self::send_once(method, url, &body_json, Some(&current_token)).await;
-            }
-            if Box::pin(Self::update_tokens()).await.is_ok() {
-                let new_token = Self::fetch_access_token().await;
-                return Self::send_once(method, url, &body_json, Some(&new_token)).await;
-            }
+        if response.status() == 401
+            && auth_token.is_some()
+            && let Some(new_token) = Self::refresh_token_after_401(auth_token, epoch_before).await
+        {
+            return Self::send_once(method, url, &body_json, Some(&new_token)).await;
         }
         Ok(response)
     }

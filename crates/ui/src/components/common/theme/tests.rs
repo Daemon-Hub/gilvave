@@ -1,5 +1,7 @@
 //! Unit tests for theme parsing, template validity, and CSS injection security.
 
+#![allow(clippy::expect_used)]
+
 use super::*;
 
 #[test]

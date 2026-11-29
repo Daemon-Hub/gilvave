@@ -68,7 +68,7 @@ pub(crate) fn build_input_menu(
             #[cfg(target_arch = "wasm32")]
             {
                 let el_to_paste = target_clone.clone();
-                let m_ctx = modal_ctx_owned.clone();
+                let m_ctx = modal_ctx_owned;
                 wasm_bindgen_futures::spawn_local(async move {
                     if let Some(window) = web_sys::window() {
                         let clipboard = window.navigator().clipboard();

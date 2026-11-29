@@ -28,6 +28,7 @@ pub async fn invoke_command(args: Value) -> CommandResult {
 }
 
 #[rustfmt::skip]
+#[allow(clippy::unused_async)]
 async fn handle_command_web(args: Value) -> CommandResult {
     use crate::security::{
         get_access_token, get_refresh_token, set_access_token, set_refresh_token,
@@ -86,36 +87,7 @@ async fn handle_command_web(args: Value) -> CommandResult {
         CommandArgs::GetCloseToTray => CommandResult::Ok(CommandResponse::GetCloseToTray(false)),
         CommandArgs::SetCloseToTray { .. } => CommandResult::Ok(CommandResponse::SetCloseToTray),
         CommandArgs::OpenDevTools => {
-            #[cfg(target_arch = "wasm32")]
-            {
-                web_sys::console::log_1(&"[Gilvave] Открытие консоли разработчика...".into());
-                let script = r#"
-                    (function() {
-                        if (window.eruda) {
-                            if (window.eruda._isInit) {
-                                var el = document.getElementById('eruda');
-                                if (el && el.style.display !== 'none') {
-                                    window.eruda.hide();
-                                } else {
-                                    window.eruda.show();
-                                }
-                            } else {
-                                window.eruda.init();
-                                window.eruda.show();
-                            }
-                        } else {
-                            var s = document.createElement('script');
-                            s.src = 'https://cdn.jsdelivr.net/npm/eruda';
-                            s.onload = function() {
-                                window.eruda.init();
-                                window.eruda.show();
-                            };
-                            document.body.appendChild(s);
-                        }
-                    })();
-                "#;
-                let _ = js_sys::eval(script);
-            }
+            // Remote third-party script injection without integrity pinning is disabled for security.
             CommandResult::Ok(CommandResponse::OpenDevTools)
         }
         // Offline Cache variants: on Web, cache operations are no-op / pass-through
@@ -135,6 +107,9 @@ async fn handle_command_web(args: Value) -> CommandResult {
         CommandArgs::DeleteCachedMessage { .. } => {
             CommandResult::Ok(CommandResponse::DeleteCachedMessage)
         }
+        CommandArgs::ClearCachedMessages { .. } => {
+            CommandResult::Ok(CommandResponse::ClearCachedMessages)
+        }
         CommandArgs::GetCachedServers => {
             CommandResult::Ok(CommandResponse::GetCachedServers(Vec::new()))
         }
@@ -146,6 +121,12 @@ async fn handle_command_web(args: Value) -> CommandResult {
         }
         CommandArgs::SyncCachedChannels { .. } => {
             CommandResult::Ok(CommandResponse::SyncCachedChannels)
+        }
+        CommandArgs::GetCachedFriends => {
+            CommandResult::Ok(CommandResponse::GetCachedFriends(Vec::new()))
+        }
+        CommandArgs::SyncCachedFriends { .. } => {
+            CommandResult::Ok(CommandResponse::SyncCachedFriends)
         }
         CommandArgs::SaveCachedFile { .. } => {
             CommandResult::Ok(CommandResponse::SaveCachedFile)
@@ -179,6 +160,7 @@ pub fn to_local_datetime(dt: time::OffsetDateTime) -> time::OffsetDateTime {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use gilvave_core::dto::command::CommandArgs;
@@ -206,9 +188,9 @@ mod tests {
         use gilvave_core::ids::{ChannelId, MessageId, UserId};
 
         let view = MessageView {
-            id: MessageId::default(),
-            channel_id: ChannelId::default(),
-            author_id: Some(UserId::default()),
+            id: MessageId::new(),
+            channel_id: ChannelId::new(),
+            author_id: Some(UserId::new()),
             author_name: "test_user".to_string(),
             content: "hello world".to_string(),
             edited: false,

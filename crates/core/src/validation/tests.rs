@@ -138,4 +138,16 @@ fn test_count_typed_chars_with_attachments() {
     let msg_file = "[document.pdf](file:0192e2b3-8a4e-7b70-8000-123456789abc)";
     assert_eq!(count_typed_chars(msg_file), 12); // "document.pdf"
     assert!(validate_message(msg_file).is_ok());
+
+    // Попытка обойти лимит гигантским мусором в markdown-картинке должна отклоняться
+    let oversized_bomb = format!(
+        "![x](https://example.com/{})",
+        "A".repeat(MAX_RAW_MESSAGE_BYTES)
+    );
+    assert!(validate_message(&oversized_bomb).is_err());
+
+    // Произвольный ![a](not-a-url) не должен прятаться из счётчика текста
+    let disguised_text = format!("![hidden]({})", "x".repeat(MAX_MESSAGE_CHARS + 50));
+    assert!(count_typed_chars(&disguised_text) > MAX_MESSAGE_CHARS);
+    assert!(validate_message(&disguised_text).is_err());
 }

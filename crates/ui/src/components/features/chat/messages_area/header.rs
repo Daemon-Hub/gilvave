@@ -7,6 +7,8 @@ pub fn ChannelHeader<F>(channel_name: ReadSignal<String>, on_back: F) -> View
 where
     F: Fn(web_sys::MouseEvent) + 'static,
 {
+    let is_dm = create_memo(move || channel_name.with(|n| n.starts_with('@')));
+
     view! {
         div(class="chat-header") {
             button(class="chat-back-btn", on:click=on_back) {
@@ -23,10 +25,20 @@ where
                 ) {
                     polyline(points="15 18 9 12 15 6")
                 }
-                span { "Каналы" }
+                span {
+                    (if is_dm.get() {
+                        "К чатам"
+                    } else {
+                        "Каналы"
+                    })
+                }
             }
             div(class="chat-header-title") {
-                span(class="channel-hash") { "#" }
+                (if is_dm.get() {
+                    view! {}
+                } else {
+                    view! { span(class="channel-hash") { "#" } }
+                })
                 span(class="channel-name") { (channel_name) }
             }
         }
@@ -35,9 +47,18 @@ where
 
 #[component(inline_props)]
 pub fn WelcomeMessage(channel_name: ReadSignal<String>) -> View {
+    let welcome_text = create_memo(move || {
+        let name = channel_name.get_clone();
+        if name.starts_with('@') {
+            format!("Это начало вашей истории личных сообщений с {name}")
+        } else {
+            format!("Добро пожаловать на канал {name}!")
+        }
+    });
+
     view! {
         div(class="welcome-message") {
-            p { (format!("Добро пожаловать на канал {channel_name}!")) }
+            p { (welcome_text.get_clone()) }
         }
     }
 }

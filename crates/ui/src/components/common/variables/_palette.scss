@@ -117,6 +117,9 @@ $mockup-light-dot: linear-gradient(135deg, $raw-light-primary, $raw-light-primar
 $mockup-light-dot-home-shadow: 0 0 0 1.5px $raw-light-primary;
 $mockup-light-badge-bg: rgba($raw-light-primary, 0.12);
 $mockup-light-badge-border: rgba($raw-light-primary, 0.3);
+$mockup-light-line: rgba(0, 0, 0, 0.12);
+$mockup-light-border: rgba(0, 0, 0, 0.08);
+$mockup-light-input-border: rgba(0, 0, 0, 0.1);
 
 // Dynamic custom theme preview tokens (populated per card via data-custom-theme)
 $preview-bg-sidebar: var(--preview-bg-sidebar);

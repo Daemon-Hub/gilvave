@@ -34,17 +34,16 @@ pub fn select_server(server_id: ServerId) {
         .list
         .with(|l| l.iter().find(|s| s.id == server_id).cloned())
     {
-        let epoch = time::OffsetDateTime::from_unix_timestamp(0).unwrap();
         let current_srv = Server {
             id: small.id,
-            owner_id: gilvave_core::ids::UserId::default(),
+            owner_id: gilvave_core::ids::UserId::nil(),
             name: small.name,
             description: String::new(),
             icon_url: small.icon_url,
             cover: String::new(),
             is_public: true,
             members_count: 1,
-            created_at: epoch,
+            created_at: time::OffsetDateTime::UNIX_EPOCH,
         };
         context.current.set(Some(current_srv));
     }
@@ -53,7 +52,12 @@ pub fn select_server(server_id: ServerId) {
     context.online_users.set(std::collections::HashSet::new());
 
     wasm_bindgen_futures::spawn_local(async move {
-        if let Ok(server) = Api::get_server_by_id(server_id).await {
+        if let Ok(server) = Api::get_server_by_id(server_id).await
+            && context
+                .current
+                .with_untracked(|s| s.as_ref().map(|srv| srv.id))
+                == Some(server_id)
+        {
             context.current.set(Some(server));
         }
     });

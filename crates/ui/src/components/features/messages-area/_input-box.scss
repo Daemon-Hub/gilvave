@@ -51,7 +51,7 @@
         color: $color-text-chat;
         font-size: $font-size-sm;
         font-family: inherit;
-        outline: none;
+        @include focus-visible-ring;
         overflow-y: auto;
         overflow-x: hidden;
         word-break: break-word;
@@ -63,6 +63,7 @@
         @include scrollbar(5px, $color-white-alpha-22);
         transition: background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
         box-sizing: border-box;
+        position: relative;
 
         &:focus {
             background: $color-bg-input-panel-focus;
@@ -79,7 +80,17 @@
             content: attr(data-placeholder);
             color: $color-text-muted;
             pointer-events: none;
-            display: inline-block;
+            user-select: none;
+            -webkit-user-select: none;
+            position: absolute;
+            left: 42px;
+            top: 10px;
+            right: 42px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            display: block;
+            width: fit-content;
         }
 
         .chat-inline-emoji {

@@ -14,11 +14,18 @@ use gilvave_core::{
 pub enum GatewayEvent {
     Connected,
     Disconnected,
+    DirectChannelStatus {
+        channel_id: ChannelId,
+        exists: bool,
+    },
     MessageNew(MessageView),
     MessageUpdate(MessageView),
     MessageDelete {
         channel_id: ChannelId,
         message_id: MessageId,
+    },
+    ChannelMessagesCleared {
+        channel_id: ChannelId,
     },
     ChannelHistoryBefore(Vec<MessageView>),
     ChannelHistoryAfter(Vec<MessageView>),
@@ -43,6 +50,9 @@ pub enum GatewayEvent {
     VoiceParticipantLeft {
         channel_id: ChannelId,
         user_id: UserId,
+    },
+    VoiceCallMoved {
+        channel_id: ChannelId,
     },
     VoiceStateUpdate {
         channel_id: ChannelId,
@@ -99,10 +109,14 @@ pub async fn handle(text: &str) {
             ServerRecieve::JoinSuccess => {
                 web_sys::console::log_1(&"[WS] JoinSuccess received".into());
             }
-            ServerRecieve::MessageNew(message_view) => {
+            ServerRecieve::DirectChannelStatus { channel_id, exists } => {
                 web_sys::console::log_1(
-                    &format!("[WS] MessageNew received: {:?}", message_view).into(),
+                    &format!("[WS] DirectChannelStatus: channel_id={channel_id}, exists={exists}")
+                        .into(),
                 );
+                dispatch_gateway_event(GatewayEvent::DirectChannelStatus { channel_id, exists });
+            }
+            ServerRecieve::MessageNew(message_view) => {
                 #[cfg(target_arch = "wasm32")]
                 {
                     let mv_clone = message_view.clone();
@@ -113,25 +127,45 @@ pub async fn handle(text: &str) {
                 dispatch_gateway_event(GatewayEvent::MessageNew(message_view));
             }
             ServerRecieve::MessageUpdate(message_view) => {
-                web_sys::console::log_1(
-                    &format!("[WS] MessageUpdate received: {:?}", message_view).into(),
-                );
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let upd_id = message_view.id;
+                    let upd_content = message_view.content.clone();
+                    let upd_edited = message_view.edited;
+                    wasm_bindgen_futures::spawn_local(async move {
+                        crate::cache::CacheService::update_cached_message(
+                            upd_id,
+                            upd_content,
+                            upd_edited,
+                        )
+                        .await;
+                    });
+                }
                 dispatch_gateway_event(GatewayEvent::MessageUpdate(message_view));
             }
             ServerRecieve::MessageDelete {
                 channel_id,
                 message_id,
             } => {
-                web_sys::console::log_1(
-                    &format!(
-                        "[WS] MessageDelete received: channel_id={channel_id}, message_id={message_id}"
-                    )
-                    .into(),
-                );
+                #[cfg(target_arch = "wasm32")]
+                {
+                    wasm_bindgen_futures::spawn_local(async move {
+                        crate::cache::CacheService::delete_cached_message(message_id).await;
+                    });
+                }
                 dispatch_gateway_event(GatewayEvent::MessageDelete {
                     channel_id,
                     message_id,
                 });
+            }
+            ServerRecieve::ChannelMessagesCleared { channel_id } => {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    wasm_bindgen_futures::spawn_local(async move {
+                        crate::cache::CacheService::clear_cached_messages(channel_id).await;
+                    });
+                }
+                dispatch_gateway_event(GatewayEvent::ChannelMessagesCleared { channel_id });
             }
             ServerRecieve::ChannelHistoryBefore(messages) => {
                 web_sys::console::log_1(
@@ -224,6 +258,9 @@ pub async fn handle(text: &str) {
                     user_id,
                 });
             }
+            ServerRecieve::VoiceCallMoved { channel_id } => {
+                dispatch_gateway_event(GatewayEvent::VoiceCallMoved { channel_id });
+            }
             ServerRecieve::VoiceStateUpdate {
                 channel_id,
                 user_id,
@@ -275,9 +312,7 @@ pub async fn handle(text: &str) {
             }
         },
         Err(e) => {
-            web_sys::console::error_1(
-                &format!("[WS] parse ServerRecieve error: {e}, text: {text}").into(),
-            );
+            web_sys::console::error_1(&format!("[WS] parse ServerRecieve error: {e}").into());
         }
     }
 }

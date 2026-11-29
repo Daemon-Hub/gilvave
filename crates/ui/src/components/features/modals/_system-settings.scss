@@ -61,7 +61,7 @@
                         border: 1px solid $color-border;
                         font-size: 13.5px;
                         font-weight: $font-weight-medium;
-                        outline: none;
+                        @include focus-visible-ring;
                         cursor: pointer;
                         display: flex;
                         align-items: center;
@@ -181,7 +181,7 @@
                         border: 1px solid $color-border;
                         font-size: 13.5px;
                         font-weight: $font-weight-medium;
-                        outline: none;
+                        @include focus-visible-ring;
                         cursor: pointer;
                         transition: border-color 0.15s ease, box-shadow 0.15s ease;
 
@@ -365,7 +365,7 @@
                     border-radius: $radius-sm;
                     padding: 12px 14px;
                     resize: none !important;
-                    outline: none;
+                    @include focus-visible-ring;
                     box-sizing: border-box;
                     @include scrollbar(5px, $color-white-alpha-18);
 

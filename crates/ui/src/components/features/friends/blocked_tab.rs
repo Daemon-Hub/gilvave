@@ -1,6 +1,6 @@
 //! Blocked users management tab with unblock actions.
 
-use crate::components::ui::icons::{BanIcon, SearchIcon};
+use crate::components::ui::icons::{BanIcon, SearchIcon, UserAvatar};
 use gilvave_core::{dto::users::friends::BlockedUserView, ids::UserId};
 use sycamore::prelude::*;
 
@@ -42,7 +42,7 @@ where
             }
 
             div(class="friends-section-header") {
-                span { (format!("ЗАБЛОКИРОВАННЫЕ — {}", filtered_blocked.with(|b| b.len()))) }
+                span { (format!("ЗАБЛОКИРОВАННЫЕ: {}", filtered_blocked.with(|b| b.len()))) }
             }
 
             (if is_loading.get() && blocked_signal.with(|b| b.is_empty()) {
@@ -70,21 +70,10 @@ where
                                 let b_username = b.username;
                                 let b_avatar = b.avatar;
 
-                                let initial = b_name
-                                    .chars()
-                                    .next()
-                                    .unwrap_or('?')
-                                    .to_uppercase()
-                                    .to_string();
-
                                 let avatar_view = if !b_avatar.is_empty() {
                                     view! { img(src=b_avatar, alt="", class="friend-avatar-img") }
                                 } else {
-                                    view! {
-                                        div(class="friend-avatar-fallback") {
-                                            span { (initial) }
-                                        }
-                                    }
+                                    view! { UserAvatar() }
                                 };
 
                                 let b_id_str = b_id.to_string();

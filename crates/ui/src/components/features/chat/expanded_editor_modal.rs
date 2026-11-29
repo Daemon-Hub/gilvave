@@ -100,8 +100,8 @@ pub fn ExpandedMessageEditorModal() -> View {
             }
         }
 
-        let in_server = server_context.current.with(|s| s.is_some());
-        if in_server {
+        let in_channel = channel_context.current.with(|c| c.is_some());
+        if in_channel {
             let has_attachments = modal_context.pending_attachments.with(|a| !a.is_empty());
             let (is_empty, is_too_long) = draft_message.with(|msg| {
                 let trimmed = msg.trim();

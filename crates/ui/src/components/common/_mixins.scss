@@ -76,7 +76,7 @@
         border-radius: calc($width / 2);
 
         &:hover {
-            background: color-mix(in srgb, $thumb-color, #fff 15%);
+            background: color-mix(in srgb, $thumb-color, var(--color-text-white) 15%);
         }
     }
 
@@ -146,13 +146,18 @@
     color: $color-text-heading;
     font-size: $font-size-sm;
     font-family: inherit;
-    outline: none;
+    outline: 2px solid transparent;
     transition: border-color 0.2s, box-shadow 0.2s, background 0.2s;
 
     &:focus {
         border-color: $color-primary;
         box-shadow: $shadow-input-focus;
         background: $color-bg-input-focus;
+    }
+
+    &:focus-visible {
+        outline: 2px solid $color-primary;
+        outline-offset: 1px;
     }
 
     &::placeholder {
@@ -184,8 +189,8 @@
 
 // ─── Кольцо фокуса (доступность) ──────────────────────────────────────────────
 @mixin focus-visible-ring($color: $color-primary) {
-    &:focus {
-        outline: none;
+    &:focus:not(:focus-visible) {
+        outline: 2px solid transparent;
     }
 
     &:focus-visible {

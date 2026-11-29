@@ -2,9 +2,101 @@
 
 use super::clipboard::copy_to_clipboard;
 use super::types::ContextMenuItem;
-use crate::components::common::{ServerContext, UiModalContext, UserProfileContext};
+use crate::components::common::{
+    ChannelContext, ServerContext, UiModalContext, UserProfileContext,
+};
 use std::rc::Rc;
 use web_sys::Element;
+
+#[allow(dead_code)]
+pub(crate) fn build_dm_menu(
+    dm_el: &Element,
+    modal_ctx: Option<&UiModalContext>,
+    channel_ctx: Option<&ChannelContext>,
+) -> Option<Vec<ContextMenuItem>> {
+    let ch_id_str = dm_el.get_attribute("data-channel-id").unwrap_or_default();
+    let ch_name = dm_el.get_attribute("data-channel-name").unwrap_or_default();
+    let u_name = dm_el.get_attribute("data-username").unwrap_or_default();
+    let ch_id = gilvave_core::ids::ChannelId::try_from(ch_id_str.as_str()).ok()?;
+
+    let mut items = Vec::new();
+
+    // 1. Open chat
+    if let Some(m_ctx) = modal_ctx {
+        let dm_name = format!("@{ch_name}");
+        let c_ctx = channel_ctx.cloned();
+        let m_ctx_clone = *m_ctx;
+        let name_open = dm_name.clone();
+        items.push(ContextMenuItem {
+            label: "Открыть чат".to_string(),
+            icon: "message",
+            shortcut: None,
+            danger: false,
+            separator_above: false,
+            on_click: Rc::new(move || {
+                if let Some(c) = c_ctx.as_ref() {
+                    c.current
+                        .set(Some(gilvave_core::dto::servers::channels::ChannelView {
+                            id: ch_id,
+                            name: name_open.clone(),
+                            r#type: gilvave_core::dto::servers::channels::ChannelType::DIRECT,
+                            position: 0,
+                        }));
+                }
+                m_ctx_clone.selected_dm_name.set(Some(name_open.clone()));
+                m_ctx_clone
+                    .home_tab
+                    .set(crate::components::common::HomeTab::Chats);
+            }),
+        });
+    }
+
+    // 2. Copy username
+    if !u_name.is_empty() {
+        let u_copy = format!("@{u_name}");
+        items.push(ContextMenuItem {
+            label: "Копировать имя пользователя".to_string(),
+            icon: "copy",
+            shortcut: None,
+            danger: false,
+            separator_above: false,
+            on_click: Rc::new(move || copy_to_clipboard(&u_copy)),
+        });
+    }
+
+    // 3. Clear chat (red danger button)
+    let c_ctx = channel_ctx.cloned();
+    #[allow(unused_variables)]
+    let m_ctx = modal_ctx.cloned();
+    items.push(ContextMenuItem {
+        label: "Очистить чат".to_string(),
+        icon: "trash",
+        shortcut: None,
+        danger: true,
+        separator_above: true,
+        on_click: Rc::new(move || {
+            if let Some(c) = c_ctx.as_ref()
+                && c.current
+                    .with(|cur| cur.as_ref().is_some_and(|ch| ch.id == ch_id))
+            {
+                c.messages.set(vec![]);
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let m = m_ctx;
+                wasm_bindgen_futures::spawn_local(async move {
+                    crate::cache::CacheService::clear_cached_messages(ch_id).await;
+                    let _ = crate::gateway::service::WsService::clear_channel_messages(ch_id).await;
+                    if let Some(m) = m.as_ref() {
+                        super::clipboard::show_toast(m, false, "История чата очищена".to_string());
+                    }
+                });
+            }
+        }),
+    });
+
+    Some(items)
+}
 
 #[allow(dead_code)]
 pub(crate) fn build_channel_menu(ch_el: &Element) -> Vec<ContextMenuItem> {

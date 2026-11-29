@@ -14,15 +14,28 @@ pub fn MembersPanel() -> View {
             .with(|s| s.as_ref().map(|srv| srv.id))
     });
 
+    let last_fetched_server_id = create_signal::<Option<gilvave_core::ids::ServerId>>(None);
+
     create_effect(move || {
         if let Some(server_id) = current_server_id.get() {
-            spawn_local_scoped(async move {
-                let _ = WsService::server_online(server_id).await;
-                if let Ok(members) = Api::get_members(server_id).await {
-                    server_context.members.set(members);
-                }
-            })
+            let already_fetched = last_fetched_server_id.get_untracked() == Some(server_id)
+                && server_context.members.with_untracked(|m| !m.is_empty());
+            if !already_fetched {
+                last_fetched_server_id.set(Some(server_id));
+                spawn_local_scoped(async move {
+                    let _ = WsService::server_online(server_id).await;
+                    if let Ok(members) = Api::get_members(server_id).await
+                        && server_context
+                            .current
+                            .with_untracked(|s| s.as_ref().map(|srv| srv.id))
+                            == Some(server_id)
+                    {
+                        server_context.members.set(members);
+                    }
+                });
+            }
         } else {
+            last_fetched_server_id.set(None);
             server_context.members.set(vec![]);
             server_context
                 .online_users
@@ -58,7 +71,7 @@ pub fn MembersPanel() -> View {
     view! {
         div(class="discord-members-panel") {
             div(class="panel-section") {
-                h3 { (format!("Онлайн — {}", online_count.get())) }
+                h3 { (format!("В сети: {}", online_count.get())) }
                 Keyed(
                     list=online_members,
                     view=|member| { view! { MemberItem(member_view=member, is_online=true) } },
@@ -69,7 +82,7 @@ pub fn MembersPanel() -> View {
             (if offline_count.get() > 0 {
                 view! {
                     div(class="panel-section") {
-                        h3 { (format!("Офлайн — {}", offline_count.get())) }
+                        h3 { (format!("Не в сети: {}", offline_count.get())) }
                         Keyed(
                             list=offline_members,
                             view=|member| { view! { MemberItem(member_view=member, is_online=false) } },

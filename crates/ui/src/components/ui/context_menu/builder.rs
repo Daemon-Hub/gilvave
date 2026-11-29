@@ -11,7 +11,7 @@ use super::menu_input::{build_input_menu, is_editable_element};
 #[cfg(target_arch = "wasm32")]
 use super::menu_message::build_message_menu;
 #[cfg(target_arch = "wasm32")]
-use super::menu_server_channel::{build_channel_menu, build_server_menu};
+use super::menu_server_channel::{build_channel_menu, build_dm_menu, build_server_menu};
 #[cfg(target_arch = "wasm32")]
 use super::menu_user::build_user_menu;
 use super::types::{ContextMenuContext, ContextMenuItem};
@@ -34,53 +34,60 @@ pub fn handle_global_context_menu(
     let selected_text = get_window_selection_text();
 
     #[cfg(target_arch = "wasm32")]
-    if let Some(target) = event.target() {
-        if let Ok(el) = target.dyn_into::<web_sys::Element>() {
-            // 1. Check if clicked inside an editable input / contenteditable / textarea
-            if is_editable_element(&el) {
-                let items = build_input_menu(&el, &selected_text, modal_ctx);
-                menu_ctx.show(x, y, items);
-                return;
-            }
+    if let Some(target) = event.target()
+        && let Ok(el) = target.dyn_into::<web_sys::Element>()
+    {
+        // 1. Check if clicked inside an editable input / contenteditable / textarea
+        if is_editable_element(&el) {
+            let items = build_input_menu(&el, &selected_text, modal_ctx);
+            menu_ctx.show(x, y, items);
+            return;
+        }
 
-            // 2. Check if clicked on a user element (member item, avatar, header, friend row)
-            if let Ok(Some(user_el)) = el.closest("[data-user-id]") {
-                if let Some(items) =
-                    build_user_menu(&el, &user_el, modal_ctx, channel_ctx, server_ctx, user_ctx)
-                {
-                    menu_ctx.show(x, y, items);
-                    return;
-                }
-            }
+        // Check if clicked on a direct chat item in the sidebar
+        if let Ok(Some(dm_el)) = el.closest("[data-dm-item]")
+            && let Some(items) = build_dm_menu(&dm_el, modal_ctx, channel_ctx)
+        {
+            menu_ctx.show(x, y, items);
+            return;
+        }
 
-            // 3. Check if clicked inside a message item (message bubble / text)
-            if let Ok(Some(msg_el)) = el.closest("[data-message-id]") {
-                let items = build_message_menu(
-                    &msg_el,
-                    &el,
-                    &selected_text,
-                    modal_ctx,
-                    channel_ctx,
-                    server_ctx,
-                    user_ctx,
-                );
-                menu_ctx.show(x, y, items);
-                return;
-            }
+        // 2. Check if clicked on a user element (member item, avatar, header, friend row)
+        if let Ok(Some(user_el)) = el.closest("[data-user-id]")
+            && let Some(items) =
+                build_user_menu(&el, &user_el, modal_ctx, channel_ctx, server_ctx, user_ctx)
+        {
+            menu_ctx.show(x, y, items);
+            return;
+        }
 
-            // 4. Check if clicked on a channel item
-            if let Ok(Some(ch_el)) = el.closest("[data-channel-id]") {
-                let items = build_channel_menu(&ch_el);
-                menu_ctx.show(x, y, items);
-                return;
-            }
+        // 3. Check if clicked inside a message item (message bubble / text)
+        if let Ok(Some(msg_el)) = el.closest("[data-message-id]") {
+            let items = build_message_menu(
+                &msg_el,
+                &el,
+                &selected_text,
+                modal_ctx,
+                channel_ctx,
+                server_ctx,
+                user_ctx,
+            );
+            menu_ctx.show(x, y, items);
+            return;
+        }
 
-            // 5. Check if clicked on a server icon
-            if let Ok(Some(s_el)) = el.closest("[data-server-id]") {
-                let items = build_server_menu(&s_el, modal_ctx, server_ctx, user_ctx);
-                menu_ctx.show(x, y, items);
-                return;
-            }
+        // 4. Check if clicked on a channel item
+        if let Ok(Some(ch_el)) = el.closest("[data-channel-id]") {
+            let items = build_channel_menu(&ch_el);
+            menu_ctx.show(x, y, items);
+            return;
+        }
+
+        // 5. Check if clicked on a server icon
+        if let Ok(Some(s_el)) = el.closest("[data-server-id]") {
+            let items = build_server_menu(&s_el, modal_ctx, server_ctx, user_ctx);
+            menu_ctx.show(x, y, items);
+            return;
         }
     }
 

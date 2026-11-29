@@ -3,7 +3,7 @@ use gilvave_core::{
         command::{CommandArgs, CommandResponse, CommandResult},
         users::{AuthTokensResponse, SessionView, UpdateTokensRequest},
     },
-    error::ErrorInfo,
+    error::{ErrorCode, ErrorInfo},
     settings::BASE_HTTP_URL,
 };
 
@@ -30,9 +30,13 @@ impl Api {
             return Err(Api::response_to_error(res).await);
         }
         let text = Api::response_to_text(res).await?;
-        if !text.trim().is_empty()
-            && let Ok(r) = serde_json::from_str::<AuthTokensResponse>(&text)
-        {
+        if !text.trim().is_empty() {
+            let r = serde_json::from_str::<AuthTokensResponse>(&text).map_err(|e| {
+                ErrorInfo::from_code(
+                    ErrorCode::HttpJsonDecodeFailed,
+                    format!("Failed to parse refreshed tokens: {e}"),
+                )
+            })?;
             invoke_command(
                 CommandArgs::SetAccessToken {
                     token: r.access_token,
@@ -48,6 +52,7 @@ impl Api {
             )
             .await;
         }
+        crate::http::api::bump_refresh_epoch();
         Ok(())
     }
 

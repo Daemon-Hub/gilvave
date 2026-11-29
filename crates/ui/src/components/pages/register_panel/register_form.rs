@@ -3,11 +3,8 @@
 use std::rc::Rc;
 use sycamore::{prelude::*, web::events::SubmitEvent};
 
-use crate::components::{
-    features::auth::social_buttons::SocialButtons,
-    ui::{
-        divider::Divider, input_group::InputGroup, spinner::Spinner, submit_button::SubmitButton,
-    },
+use crate::components::ui::{
+    input_group::InputGroup, spinner::Spinner, submit_button::SubmitButton,
 };
 
 #[derive(Props)]
@@ -89,15 +86,11 @@ pub(crate) fn RegisterFormStage(props: RegisterFormStageProps) -> View {
                     error_message="Пароли не совпадают",
                 )
 
-                a(href="#", class="forgot-link") {
+                p(class="auth-subtitle") {
                     "Нажимая кнопку «Зарегистрироваться», вы соглашаетесь с Условиями использования Gilvave"
                 }
 
                 SubmitButton() { "Зарегистрироваться" }
-
-                Divider() { "или зарегистрируйтесь через" }
-
-                SocialButtons()
             }
 
             (if loading.get() {

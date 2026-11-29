@@ -322,14 +322,23 @@ where
         if let Some(target) = target
             && let Ok(el) = target.dyn_into::<HtmlElement>()
             && serialize_contenteditable(&el).is_empty()
-            && el.child_nodes().length() == 0
-            && let Some(win) = web_sys::window()
-            && let Ok(Some(sel)) = win.get_selection()
         {
-            let _ = sel.collapse(Some(el.as_ref()));
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Some(win) = web_sys::window()
+                    && let Ok(Some(sel)) = win.get_selection()
+                    && let Some(doc) = win.document()
+                    && let Ok(range) = doc.create_range()
+                {
+                    let _ = range.set_start(&el, 0);
+                    range.collapse();
+                    let _ = sel.remove_all_ranges();
+                    let _ = sel.add_range(&range);
+                }
+            });
         }
     };
     let on_input_focus = move |e: web_sys::FocusEvent| ensure_caret_at_start(e.target());
+    let on_input_click = move |e: web_sys::MouseEvent| ensure_caret_at_start(e.target());
 
     view! {
         div(class="chat-bottom-dock") {
@@ -422,6 +431,7 @@ where
                         data-placeholder="Напишите сообщение...",
                         on:input=on_input,
                         on:focus=on_input_focus,
+                        on:click=on_input_click,
                         on:keydown=on_keydown,
                         on:paste=on_paste,
                     )

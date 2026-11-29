@@ -11,7 +11,7 @@ use gilvave_core::{
 };
 use std::sync::{
     Arc, LazyLock,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use ws_stream_wasm::{WsMessage, WsMeta};
 
@@ -21,12 +21,21 @@ use crate::{
 };
 
 static IS_LISTENING: AtomicBool = AtomicBool::new(false);
+static LISTENER_GEN: AtomicU64 = AtomicU64::new(0);
 static SENDER: LazyLock<Arc<Mutex<Option<UnboundedSender<ServerSend>>>>> =
     LazyLock::new(|| Arc::new(Mutex::new(None)));
 
 pub struct WsService;
 
 impl WsService {
+    pub async fn stop_and_reset() {
+        LISTENER_GEN.fetch_add(1, Ordering::SeqCst);
+        IS_LISTENING.store(false, Ordering::SeqCst);
+        let mut sender_guard = SENDER.lock().await;
+        if let Some(sender) = sender_guard.take() {
+            sender.close_channel();
+        }
+    }
     pub async fn join_channel(channel_id: ChannelId) -> Result<(), ErrorInfo> {
         web_sys::console::log_1(
             &format!("[WS SERVICE] join_channel called: channel_id={channel_id}").into(),
@@ -249,6 +258,63 @@ impl WsService {
         }
     }
 
+    pub async fn check_direct_channel(channel_id: ChannelId) -> Result<(), ErrorInfo> {
+        web_sys::console::log_1(
+            &format!("[WS SERVICE] check_direct_channel called: channel_id={channel_id}").into(),
+        );
+        let sender_ptr = SENDER.lock().await;
+        match sender_ptr.as_ref() {
+            Some(sender) => {
+                match sender.unbounded_send(ServerSend::CheckDirectChannel { channel_id }) {
+                    Ok(_) => Ok(()),
+                    Err(e) => Err(ErrorInfo::from_code(
+                        ErrorCode::GatewaySendFailed,
+                        e.to_string(),
+                    )),
+                }
+            }
+            None => Err(ErrorInfo::from_code(
+                ErrorCode::GatewayNotInitialized,
+                "WebSocket sender not initialized".to_string(),
+            )),
+        }
+    }
+
+    pub async fn init_direct_by_message(
+        channel_id: ChannelId,
+        content: String,
+        reply_to_id: Option<MessageId>,
+        forwarded_from: Option<serde_json::Value>,
+    ) -> Result<(), ErrorInfo> {
+        web_sys::console::log_1(
+            &format!(
+                "[WS SERVICE] init_direct_by_message called: channel_id={channel_id}, content={content}"
+            )
+            .into(),
+        );
+        let sender_ptr = SENDER.lock().await;
+        match sender_ptr.as_ref() {
+            Some(sender) => {
+                match sender.unbounded_send(ServerSend::InitDirectByMessage {
+                    channel_id,
+                    content,
+                    reply_to_id,
+                    forwarded_from,
+                }) {
+                    Ok(_) => Ok(()),
+                    Err(e) => Err(ErrorInfo::from_code(
+                        ErrorCode::GatewaySendFailed,
+                        e.to_string(),
+                    )),
+                }
+            }
+            None => Err(ErrorInfo::from_code(
+                ErrorCode::GatewayNotInitialized,
+                "WebSocket sender not initialized".to_string(),
+            )),
+        }
+    }
+
     pub async fn message_update(
         channel_id: ChannelId,
         message_id: MessageId,
@@ -293,6 +359,19 @@ impl WsService {
                     channel_id,
                     message_id,
                 })
+                .map_err(|e| ErrorInfo::from_code(ErrorCode::GatewaySendFailed, e.to_string())),
+            None => Err(ErrorInfo::from_code(
+                ErrorCode::GatewayNotInitialized,
+                "WebSocket sender not initialized".to_string(),
+            )),
+        }
+    }
+
+    pub async fn clear_channel_messages(channel_id: ChannelId) -> Result<(), ErrorInfo> {
+        let sender_ptr = SENDER.lock().await;
+        match sender_ptr.as_ref() {
+            Some(sender) => sender
+                .unbounded_send(ServerSend::ClearChannelMessages { channel_id })
                 .map_err(|e| ErrorInfo::from_code(ErrorCode::GatewaySendFailed, e.to_string())),
             None => Err(ErrorInfo::from_code(
                 ErrorCode::GatewayNotInitialized,
@@ -350,18 +429,19 @@ impl WsService {
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_err()
         {
-            web_sys::console::warn_1(
-                &"[WS SERVICE] listen_web_socket is already running! Skipping duplicate call."
-                    .into(),
-            );
             return Ok(true);
         }
 
-        wasm_bindgen_futures::spawn_local(async {
+        let my_gen = LISTENER_GEN.load(Ordering::SeqCst);
+        wasm_bindgen_futures::spawn_local(async move {
             let mut retry_delay_secs = 2u64;
 
             loop {
-                web_sys::console::log_1(&"[WS SERVICE] listen_web_socket loop start".into());
+                if !IS_LISTENING.load(Ordering::SeqCst)
+                    || LISTENER_GEN.load(Ordering::SeqCst) != my_gen
+                {
+                    break;
+                }
 
                 let token = match invoke_command(CommandArgs::GetAccessToken.to_json()).await {
                     CommandResult::Ok(CommandResponse::GetAccessToken(t)) => t,
@@ -373,65 +453,57 @@ impl WsService {
                     format!("{BASE_WS_URL}?token={token}")
                 };
 
-                let (sender, mut receiver) = unbounded::<ServerSend>();
-                let heartbeat_sender = sender.clone();
-
                 {
                     let mut state_sender = SENDER.lock().await;
-                    *state_sender = Some(sender);
+                    *state_sender = None;
                 }
 
-                web_sys::console::log_1(&format!("[WS SERVICE] connecting to {ws_url}").into());
+                #[cfg(debug_assertions)]
+                web_sys::console::log_1(&"[WS SERVICE] connecting...".into());
+
                 match WsMeta::connect(&ws_url, None).await {
                     Ok((_meta, ws_stream)) => {
+                        if !IS_LISTENING.load(Ordering::SeqCst)
+                            || LISTENER_GEN.load(Ordering::SeqCst) != my_gen
+                        {
+                            break;
+                        }
+
                         retry_delay_secs = 2;
-                        web_sys::console::log_1(&"[WS SERVICE] connected successfully!".into());
+                        let (sender, mut receiver) = unbounded::<ServerSend>();
+                        let heartbeat_sender = sender.clone();
+                        {
+                            let mut state_sender = SENDER.lock().await;
+                            *state_sender = Some(sender);
+                        }
+
                         dispatch_gateway_event(GatewayEvent::Connected);
                         let (mut ws_sender, mut ws_receiver) = ws_stream.split();
 
                         let receive_task = async {
-                            web_sys::console::log_1(&"[WS SERVICE] receive_task start".into());
                             while let Some(msg) = ws_receiver.next().await {
+                                if LISTENER_GEN.load(Ordering::SeqCst) != my_gen {
+                                    break;
+                                }
                                 match msg {
                                     WsMessage::Text(text) => {
-                                        web_sys::console::log_1(
-                                            &format!("[WS SERVICE RECV TEXT] {text}").into(),
-                                        );
                                         handle(&text).await;
                                     }
-                                    WsMessage::Binary(bin) => {
-                                        web_sys::console::log_1(
-                                            &format!("[WS SERVICE RECV BIN] len={}", bin.len())
-                                                .into(),
-                                        );
-                                    }
+                                    WsMessage::Binary(_bin) => {}
                                 }
                             }
-                            web_sys::console::warn_1(&"[WS SERVICE] receive_task ended".into());
                         };
 
                         let send_task = async {
-                            web_sys::console::log_1(&"[WS SERVICE] send_task start".into());
                             while let Some(msg) = receiver.next().await {
                                 match serde_json::to_string(&msg) {
                                     Ok(json) => {
-                                        web_sys::console::log_1(
-                                            &format!("[WS SERVICE SENDING] {json}").into(),
-                                        );
-                                        if let Err(e) =
-                                            ws_sender.send(WsMessage::Text(json.clone())).await
+                                        if let Err(e) = ws_sender.send(WsMessage::Text(json)).await
                                         {
                                             web_sys::console::error_1(
-                                                &format!(
-                                                    "[WS SERVICE SEND ERR] {e:?}, json={json}"
-                                                )
-                                                .into(),
+                                                &format!("[WS SERVICE SEND ERR] {e:?}").into(),
                                             );
                                             break;
-                                        } else {
-                                            web_sys::console::log_1(
-                                                &format!("[WS SERVICE SEND OK] {json}").into(),
-                                            );
                                         }
                                     }
                                     Err(e) => {
@@ -442,21 +514,19 @@ impl WsService {
                                     }
                                 }
                             }
-                            web_sys::console::warn_1(&"[WS SERVICE] send_task ended".into());
                         };
 
                         let heartbeat_task = async move {
                             loop {
                                 gloo_timers::future::sleep(core::time::Duration::from_secs(20))
                                     .await;
+                                if LISTENER_GEN.load(Ordering::SeqCst) != my_gen {
+                                    break;
+                                }
                                 if heartbeat_sender
                                     .unbounded_send(ServerSend::Heartbeat)
                                     .is_err()
                                 {
-                                    web_sys::console::warn_1(
-                                        &"[WS SERVICE] heartbeat sender failed, connection broken"
-                                            .into(),
-                                    );
                                     break;
                                 }
                             }
@@ -468,15 +538,29 @@ impl WsService {
                             Box::pin(heartbeat_task),
                         ];
                         futures_util::future::select_all(tasks).await;
-                        dispatch_gateway_event(GatewayEvent::Disconnected);
-                        web_sys::console::warn_1(
-                            &"[WS SERVICE] one of ws tasks finished, closing and reconnecting..."
-                                .into(),
-                        );
 
+                        {
+                            let mut state_sender = SENDER.lock().await;
+                            if let Some(s) = state_sender.take() {
+                                s.close_channel();
+                            }
+                        }
+                        if !IS_LISTENING.load(Ordering::SeqCst)
+                            || LISTENER_GEN.load(Ordering::SeqCst) != my_gen
+                        {
+                            break;
+                        }
+
+                        dispatch_gateway_event(GatewayEvent::Disconnected);
+                        let _ = crate::http::api::Api::update_tokens().await;
                         gloo_timers::future::sleep(core::time::Duration::from_millis(1000)).await;
                     }
                     Err(e) => {
+                        if !IS_LISTENING.load(Ordering::SeqCst)
+                            || LISTENER_GEN.load(Ordering::SeqCst) != my_gen
+                        {
+                            break;
+                        }
                         dispatch_gateway_event(GatewayEvent::Disconnected);
                         web_sys::console::error_1(
                             &format!(
@@ -484,14 +568,18 @@ impl WsService {
                             )
                             .into(),
                         );
+                        let _ = crate::http::api::Api::update_tokens().await;
                         gloo_timers::future::sleep(core::time::Duration::from_secs(
                             retry_delay_secs,
                         ))
                         .await;
                         retry_delay_secs = (retry_delay_secs * 2).min(15);
-                        continue;
                     }
                 }
+            }
+
+            if LISTENER_GEN.load(Ordering::SeqCst) == my_gen {
+                IS_LISTENING.store(false, Ordering::SeqCst);
             }
         });
 

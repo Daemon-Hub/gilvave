@@ -7,6 +7,7 @@ use crate::ids::ChannelId;
 pub enum ChannelType {
     TEXT,
     VOICE,
+    DIRECT,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

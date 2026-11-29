@@ -5,6 +5,15 @@ use super::unicode::{is_bidi_override, is_combining_mark};
 /// Максимальная допустимая длина сообщения чата в символах
 pub const MAX_MESSAGE_CHARS: usize = 16_384;
 
+/// Жесткий верхний лимит сырого размера сообщения в байтах (защита от payload-бомб через скрытые URL)
+pub const MAX_RAW_MESSAGE_BYTES: usize = 128 * 1024;
+
+/// Максимальная длина обычной технической ссылки вложения (`https://`, `/files/`, `file:`)
+const MAX_EXEMPT_ATTACHMENT_URL_BYTES: usize = 2048;
+
+/// Максимальная длина встроенного `data:image/` URL, не учитываемого в лимите символов
+const MAX_EXEMPT_DATA_IMAGE_BYTES: usize = 64 * 1024;
+
 /// Порог длины сообщения, после которого текст сворачивается под кнопку «Далее»
 pub const MESSAGE_COLLAPSE_CHARS: usize = 1_024;
 
@@ -116,9 +125,23 @@ pub fn count_typed_chars(content: &str) -> usize {
                     k += 1;
                 }
                 if k < len && bytes[k] == b')' {
-                    // Изображения не считаются за напечатанный текст
-                    i = k + 1;
-                    continue;
+                    let link_target = &bytes[j + 2..k];
+                    let is_data_img = link_target.starts_with(b"data:image/")
+                        && link_target.len() <= MAX_EXEMPT_DATA_IMAGE_BYTES;
+                    let is_attachment_target = is_data_img
+                        || (link_target.len() <= MAX_EXEMPT_ATTACHMENT_URL_BYTES
+                            && (link_target.starts_with(b"file:")
+                                || link_target.starts_with(b"file_id:")
+                                || link_target.starts_with(b"blob:")
+                                || link_target.starts_with(b"/files/")
+                                || link_target.starts_with(b"http://")
+                                || link_target.starts_with(b"https://")
+                                || link_target.windows(7).any(|w| w == b"/files/")));
+                    if is_attachment_target {
+                        // Изображения-вложения не считаются за напечатанный текст
+                        i = k + 1;
+                        continue;
+                    }
                 }
             }
         }
@@ -136,9 +159,14 @@ pub fn count_typed_chars(content: &str) -> usize {
                 }
                 if k < len && bytes[k] == b')' {
                     let link_target = &bytes[j + 2..k];
-                    if link_target.starts_with(b"file:")
-                        || link_target.starts_with(b"data:")
-                        || link_target.windows(7).any(|w| w == b"/files/")
+                    let is_data_img = link_target.starts_with(b"data:image/")
+                        && link_target.len() <= MAX_EXEMPT_DATA_IMAGE_BYTES;
+                    if is_data_img
+                        || (link_target.len() <= MAX_EXEMPT_ATTACHMENT_URL_BYTES
+                            && (link_target.starts_with(b"file:")
+                                || link_target.starts_with(b"file_id:")
+                                || link_target.starts_with(b"blob:")
+                                || link_target.windows(7).any(|w| w == b"/files/")))
                     {
                         // Учитываем видимое имя файла [name], но пропускаем технический URL вложения
                         let name_bytes = &bytes[i + 1..j];
@@ -154,9 +182,11 @@ pub fn count_typed_chars(content: &str) -> usize {
             }
         }
 
-        // Проверяем прямые data: URL (например, data:image/...;base64,...)
-        if i + 5 <= len && &bytes[i..i + 5] == b"data:" {
+        // Проверяем прямые data:image/... URL ограниченной длины
+        if i + 11 <= len && &bytes[i..i + 11] == b"data:image/" {
+            let start = i;
             while i < len
+                && i - start <= MAX_EXEMPT_DATA_IMAGE_BYTES
                 && bytes[i] != b' '
                 && bytes[i] != b'\t'
                 && bytes[i] != b'\n'
@@ -166,13 +196,17 @@ pub fn count_typed_chars(content: &str) -> usize {
             {
                 i += 1;
             }
-            continue;
+            if i - start <= MAX_EXEMPT_DATA_IMAGE_BYTES {
+                continue;
+            }
+            i = start;
         }
 
         // SWAR fast-path: scan 8 bytes of plain ASCII text in a single step
-        if i + 8 <= len {
-            let chunk: [u8; 8] = bytes[i..i + 8].try_into().unwrap_or_default();
-            let word = u64::from_le_bytes(chunk);
+        if let Some(chunk) = bytes.get(i..i + 8)
+            && let Ok(arr) = <[u8; 8]>::try_from(chunk)
+        {
+            let word = u64::from_le_bytes(arr);
             let has_high_bit = (word & 0x8080_8080_8080_8080) != 0;
 
             let xor_excl = word ^ 0x2121_2121_2121_2121;
@@ -207,11 +241,20 @@ pub fn count_typed_chars(content: &str) -> usize {
 }
 
 /// Валидирует содержимое сообщения чата:
+/// - Отклоняет слишком большие payload в байтах до разбора
 /// - Очищает от вредоносных эксплойтов Unicode
 /// - Отклоняет визуально пустые сообщения (состоящие только из пробелов или удалённых скрытых символов)
 /// - Ограничивает максимальную длину напечатанного сообщения (не более 16384 символов)
 pub fn validate_message(content: &str) -> Result<String, &'static str> {
+    if content.len() > MAX_RAW_MESSAGE_BYTES {
+        return Err("Сообщение превышает допустимый размер в байтах");
+    }
+
     let sanitized = sanitize_message(content);
+    if sanitized.len() > MAX_RAW_MESSAGE_BYTES {
+        return Err("Сообщение превышает допустимый размер в байтах");
+    }
+
     let trimmed = sanitized.trim();
 
     if trimmed.is_empty() {

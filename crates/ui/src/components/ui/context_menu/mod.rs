@@ -92,10 +92,10 @@ pub fn AppContextMenu() -> View {
             let on_menu_click = move |e: web_sys::MouseEvent| {
                 e.stop_propagation();
                 #[cfg(target_arch = "wasm32")]
-                if let Some(target) = e.target() {
-                    if let Ok(el) = target.dyn_into::<web_sys::Element>() {
-                        if let Ok(Some(btn)) = el.closest("[data-item-index]") {
-                            if let Ok(idx) = btn
+                if let Some(target) = e.target()
+                    && let Ok(el) = target.dyn_into::<web_sys::Element>()
+                        && let Ok(Some(btn)) = el.closest("[data-item-index]")
+                            && let Ok(idx) = btn
                                 .get_attribute("data-item-index")
                                 .unwrap_or_default()
                                 .parse::<usize>()
@@ -108,9 +108,6 @@ pub fn AppContextMenu() -> View {
                                     action();
                                 }
                             }
-                        }
-                    }
-                }
             };
 
             let item_views = items

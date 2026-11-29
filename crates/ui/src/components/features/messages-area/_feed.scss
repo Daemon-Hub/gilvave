@@ -116,6 +116,48 @@
     }
 }
 
+// ─── Сообщение по центру для еще не созданного личного диалога ───────────────
+.direct-uncreated-center {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    margin: auto;
+    padding: 36px 24px;
+    text-align: center;
+    max-width: 460px;
+    background: $color-white-alpha-03;
+    border: 1px dashed $color-white-alpha-12;
+    border-radius: 16px;
+    user-select: none;
+
+    .direct-uncreated-icon {
+        width: 52px;
+        height: 52px;
+        border-radius: 50%;
+        background: $color-primary-alpha-14;
+        color: $color-icon-violet;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        margin-bottom: 14px;
+    }
+
+    h3 {
+        margin: 0 0 8px;
+        font-size: 17px;
+        font-weight: 600;
+        color: $color-text-heading;
+    }
+
+    p {
+        margin: 0;
+        font-size: 13.5px;
+        line-height: 1.5;
+        color: $color-text-muted;
+    }
+}
+
 // ─── Плавающее окошко счётчика символов над полем ввода (после 4096 символов) ─
 .chat-char-counter-float {
     position: absolute;

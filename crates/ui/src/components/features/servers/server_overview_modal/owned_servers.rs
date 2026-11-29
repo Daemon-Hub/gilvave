@@ -9,12 +9,11 @@ pub const OWNED_SERVERS_KEY: &str = "gilvave_owned_servers";
 #[cfg(target_arch = "wasm32")]
 pub fn get_owned_server_ids() -> HashSet<ServerId> {
     let mut set = HashSet::new();
-    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-        if let Ok(Some(json)) = storage.get_item(OWNED_SERVERS_KEY) {
-            if let Ok(ids) = serde_json::from_str::<Vec<ServerId>>(&json) {
-                set.extend(ids);
-            }
-        }
+    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten())
+        && let Ok(Some(json)) = storage.get_item(OWNED_SERVERS_KEY)
+        && let Ok(ids) = serde_json::from_str::<Vec<ServerId>>(&json)
+    {
+        set.extend(ids);
     }
     set
 }
@@ -30,10 +29,10 @@ pub fn add_owned_server_id(id: ServerId) {
     let mut ids = get_owned_server_ids();
     if ids.insert(id) {
         save_owned_server_ids(&ids);
-        if let Some(window) = web_sys::window() {
-            if let Ok(ev) = web_sys::Event::new("gilvave_owned_servers_changed") {
-                let _ = window.dispatch_event(&ev);
-            }
+        if let Some(window) = web_sys::window()
+            && let Ok(ev) = web_sys::Event::new("gilvave_owned_servers_changed")
+        {
+            let _ = window.dispatch_event(&ev);
         }
     }
 }
@@ -54,10 +53,10 @@ pub fn toggle_owned_server_id(id: ServerId) -> bool {
         true
     };
     save_owned_server_ids(&ids);
-    if let Some(window) = web_sys::window() {
-        if let Ok(ev) = web_sys::Event::new("gilvave_owned_servers_changed") {
-            let _ = window.dispatch_event(&ev);
-        }
+    if let Some(window) = web_sys::window()
+        && let Ok(ev) = web_sys::Event::new("gilvave_owned_servers_changed")
+    {
+        let _ = window.dispatch_event(&ev);
     }
     is_owned
 }
