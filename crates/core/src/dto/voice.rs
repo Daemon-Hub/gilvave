@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{ChannelId, UserId};
+use crate::ids::UserId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -32,6 +32,13 @@ pub enum VoiceSignalData {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum VoiceVideoTrackKind {
+    Camera,
+    Screen,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum VideoCodecPreference {
@@ -44,6 +51,20 @@ pub enum VideoCodecPreference {
 }
 
 impl VideoCodecPreference {
+    pub fn from_mime_type(mime_type: &str) -> Option<Self> {
+        if mime_type.eq_ignore_ascii_case("video/VP8") {
+            Some(Self::Vp8)
+        } else if mime_type.eq_ignore_ascii_case("video/H264") {
+            Some(Self::H264)
+        } else if mime_type.eq_ignore_ascii_case("video/VP9") {
+            Some(Self::Vp9)
+        } else if mime_type.eq_ignore_ascii_case("video/AV1") {
+            Some(Self::Av1)
+        } else {
+            None
+        }
+    }
+
     pub fn mime_type(&self) -> &'static str {
         match self {
             Self::Vp8 => "video/VP8",
@@ -76,7 +97,6 @@ impl VideoCodecPreference {
 pub struct VoiceParticipantView {
     pub user_id: UserId,
     pub username: String,
-    pub avatar: String,
     pub is_muted: bool,
     pub is_deafened: bool,
     pub is_speaking: bool,
@@ -84,10 +104,4 @@ pub struct VoiceParticipantView {
     pub is_camera_on: bool,
     #[serde(default)]
     pub is_screen_sharing: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct VoiceRoomStateView {
-    pub channel_id: ChannelId,
-    pub participants: Vec<VoiceParticipantView>,
 }

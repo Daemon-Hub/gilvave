@@ -392,11 +392,13 @@
                     gap: 4px;
 
                     .status-pill {
-                        padding: 2px 7px;
-                        font-size: 10px;
+                        width: 22px;
+                        height: 22px;
+                        padding: 0;
 
-                        span {
-                            display: inline;
+                        svg {
+                            width: 11px;
+                            height: 11px;
                         }
                     }
                 }
@@ -715,15 +717,15 @@
                 .status-pill {
                     display: inline-flex;
                     align-items: center;
-                    gap: 5px;
-                    font-size: 11px;
-                    font-weight: $font-weight-semibold;
-                    padding: 4px 10px;
+                    justify-content: center;
+                    width: 26px;
+                    height: 26px;
+                    padding: 0;
                     border-radius: $radius-full;
 
                     svg {
-                        width: 12px;
-                        height: 12px;
+                        width: 13px;
+                        height: 13px;
                     }
 
                     &.active {
@@ -1092,9 +1094,14 @@
                     text-align: left;
                     transition: background 0.12s ease, border-color 0.12s ease;
 
-                    &:hover {
+                    &:hover:not(:disabled) {
                         background: $color-bg-panel-hover;
                         border-color: $color-primary-alpha-20;
+                    }
+
+                    &:disabled {
+                        opacity: 0.5;
+                        cursor: not-allowed;
                     }
 
                     &.selected {

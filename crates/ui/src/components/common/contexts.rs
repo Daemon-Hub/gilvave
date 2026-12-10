@@ -7,7 +7,7 @@ use gilvave_core::{
         servers::channels::{ChannelType, ChannelView},
         servers::{MemberView, Server, ServerSmallPart},
         users::friends::FriendView,
-        voice::{VideoCodecPreference, VoiceParticipantView},
+        voice::{VideoCodecPreference, VoiceParticipantView, VoiceVideoTrackKind},
     },
     ids::{ChannelId, ServerId, UserId},
 };
@@ -38,6 +38,7 @@ pub struct VoiceContext {
     pub remote_video_streams: Signal<HashMap<UserId, web_sys::MediaStream>>,
     pub remote_screen_streams: Signal<HashMap<UserId, web_sys::MediaStream>>,
     pub remote_screen_audio_streams: Signal<HashMap<UserId, web_sys::MediaStream>>,
+    pub remote_track_codecs: Signal<HashMap<(UserId, VoiceVideoTrackKind), VideoCodecPreference>>,
     pub pinned_user_id: Signal<Option<UserId>>,
     pub selected_screen_user_id: Signal<Option<UserId>>,
     pub is_focus_mode: Signal<bool>,
@@ -73,6 +74,7 @@ pub struct ServerContext {
     pub list: Signal<Vec<ServerSmallPart>>,
     pub members: Signal<Vec<MemberView>>,
     pub online_users: Signal<HashSet<UserId>>,
+    pub known_avatars: Signal<HashMap<UserId, String>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     dto::{
         messages::MessageView,
-        voice::{VoiceParticipantView, VoiceSignalData},
+        voice::{VideoCodecPreference, VoiceParticipantView, VoiceSignalData, VoiceVideoTrackKind},
     },
     ids::{ChannelId, MessageId, ServerId, UserId},
 };
@@ -79,6 +79,12 @@ pub enum ServerRecieve {
         user_id: UserId,
         is_camera_on: bool,
         is_screen_sharing: bool,
+    },
+    VoiceTrackCodec {
+        channel_id: ChannelId,
+        user_id: UserId,
+        track_kind: VoiceVideoTrackKind,
+        codec: VideoCodecPreference,
     },
 }
 

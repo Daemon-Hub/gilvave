@@ -4,6 +4,7 @@ use futures_util::{
     lock::Mutex,
 };
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{
@@ -13,7 +14,7 @@ use web_sys::{
 };
 
 use gilvave_core::{
-    dto::voice::{VoiceSessionType, VoiceSignalData},
+    dto::voice::{VideoCodecPreference, VoiceSessionType, VoiceSignalData, VoiceVideoTrackKind},
     ids::{ChannelId, UserId},
 };
 
@@ -48,6 +49,8 @@ struct ActiveCall {
     screen_stream: Rc<RefCell<Option<MediaStream>>>,
     screen_sender: Rc<RefCell<Option<web_sys::RtcRtpSender>>>,
     screen_audio_sender: Rc<RefCell<Option<web_sys::RtcRtpSender>>>,
+    remote_video_tracks: Rc<RefCell<HashMap<(UserId, VoiceVideoTrackKind), MediaStreamTrack>>>,
+    remote_track_codecs: Rc<RefCell<HashMap<(UserId, VoiceVideoTrackKind), VideoCodecPreference>>>,
     _on_screen_ended: ScreenEndedClosure,
 }
 
@@ -55,6 +58,8 @@ thread_local! {
     static ACTIVE_CALL: Rc<RefCell<Option<ActiveCall>>> = Rc::new(RefCell::new(None));
     static PENDING_REMOTE_VIDEO_TRACKS: RefCell<Vec<(MediaStream, MediaStreamTrack, String, String)>> = const { RefCell::new(Vec::new()) };
     static CONNECT_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static MUTED_BY_DEAFEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static CAMERA_TOGGLING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn get_active_call_cell() -> Rc<RefCell<Option<ActiveCall>>> {
@@ -66,6 +71,24 @@ fn get_sdp_from_js(val: &JsValue) -> String {
         .ok()
         .and_then(|v| v.as_string())
         .unwrap_or_default()
+}
+
+fn parse_prefixed_user_id(value: &str, prefixes: &[&str]) -> Option<UserId> {
+    for prefix in prefixes {
+        let Some(rest) = value.strip_prefix(prefix) else {
+            continue;
+        };
+        if let Ok(uid) = gilvave_core::uuid::Uuid::parse_str(rest) {
+            return Some(UserId::from(uid));
+        }
+        if rest.len() > 36
+            && rest.as_bytes().get(36) == Some(&b'-')
+            && let Ok(uid) = gilvave_core::uuid::Uuid::parse_str(&rest[..36])
+        {
+            return Some(UserId::from(uid));
+        }
+    }
+    None
 }
 
 pub struct VoiceManager;
@@ -274,6 +297,15 @@ impl VoiceManager {
         let remote_screen_streams_signal = voice_ctx.remote_screen_streams;
         let remote_screen_audio_streams_signal = voice_ctx.remote_screen_audio_streams;
         let participants_signal = voice_ctx.participants;
+        let subscriber_pc_for_track = subscriber_pc.clone();
+        let remote_video_tracks: Rc<
+            RefCell<HashMap<(UserId, VoiceVideoTrackKind), MediaStreamTrack>>,
+        > = Rc::new(RefCell::new(HashMap::new()));
+        let remote_track_codecs: Rc<
+            RefCell<HashMap<(UserId, VoiceVideoTrackKind), VideoCodecPreference>>,
+        > = Rc::new(RefCell::new(HashMap::new()));
+        let remote_video_tracks_for_cb = remote_video_tracks.clone();
+        let remote_track_codecs_for_cb = remote_track_codecs.clone();
 
         let on_subscriber_track = Closure::<dyn Fn(RtcTrackEvent)>::new(
             move |evt: RtcTrackEvent| {
@@ -394,30 +426,47 @@ impl VoiceManager {
                         .into(),
                     );
 
-                    let participants_list = participants_signal.get_clone();
-                    let my_uid = my_user_id_signal.get();
+                    let participants_list = participants_signal.with_untracked(|list| list.clone());
+                    let my_uid = my_user_id_signal.get_untracked();
                     let mut matched_cam_user = None;
                     let mut matched_screen_user = None;
 
-                    // Tier 1: Canonical prefix strip
-                    if let Some(id_str) = stream_id
-                        .strip_prefix("camera-stream-")
-                        .or_else(|| stream_id.strip_prefix("camera-"))
-                        .or_else(|| track_id.strip_prefix("camera-stream-"))
-                        .or_else(|| track_id.strip_prefix("camera-"))
-                        && let Ok(uid) = gilvave_core::uuid::Uuid::parse_str(id_str)
+                    // Tier 1a: Authoritative stream_id from SDP a=msid
+                    if let Some(uid) =
+                        parse_prefixed_user_id(&stream_id, &["screen-stream-", "screen-"])
                     {
-                        matched_cam_user = Some(gilvave_core::ids::UserId::from(uid));
+                        matched_screen_user = Some(uid);
+                    } else if let Some(uid) =
+                        parse_prefixed_user_id(&stream_id, &["camera-stream-", "camera-"])
+                    {
+                        matched_cam_user = Some(uid);
                     }
 
-                    if let Some(id_str) = stream_id
-                        .strip_prefix("screen-stream-")
-                        .or_else(|| stream_id.strip_prefix("screen-"))
-                        .or_else(|| track_id.strip_prefix("screen-stream-"))
-                        .or_else(|| track_id.strip_prefix("screen-"))
-                        && let Ok(uid) = gilvave_core::uuid::Uuid::parse_str(id_str)
-                    {
-                        matched_screen_user = Some(gilvave_core::ids::UserId::from(uid));
+                    // Tier 1b: Track ID fallback (strip trailing -{ssrc}), guarding against reused transceivers
+                    if matched_cam_user.is_none() && matched_screen_user.is_none() {
+                        if let Some(uid) =
+                            parse_prefixed_user_id(&track_id, &["screen-stream-", "screen-"])
+                        {
+                            let only_cam_active = participants_list.iter().any(|p| {
+                                p.user_id == uid && p.is_camera_on && !p.is_screen_sharing
+                            });
+                            if only_cam_active {
+                                matched_cam_user = Some(uid);
+                            } else {
+                                matched_screen_user = Some(uid);
+                            }
+                        } else if let Some(uid) =
+                            parse_prefixed_user_id(&track_id, &["camera-stream-", "camera-"])
+                        {
+                            let only_screen_active = participants_list.iter().any(|p| {
+                                p.user_id == uid && !p.is_camera_on && p.is_screen_sharing
+                            });
+                            if only_screen_active {
+                                matched_screen_user = Some(uid);
+                            } else {
+                                matched_cam_user = Some(uid);
+                            }
+                        }
                     }
 
                     // Tier 2: Search for participant UUID within stream_id or track_id (excluding self)
@@ -428,13 +477,18 @@ impl VoiceManager {
                             }
                             let uid_str = p.user_id.to_string();
                             if stream_id.contains(&uid_str) || track_id.contains(&uid_str) {
-                                if stream_id.contains("screen") || track_id.contains("screen") {
+                                if !p.is_camera_on && p.is_screen_sharing {
                                     matched_screen_user = Some(p.user_id);
-                                    break;
+                                } else if p.is_camera_on && !p.is_screen_sharing {
+                                    matched_cam_user = Some(p.user_id);
+                                } else if stream_id.contains("screen")
+                                    || track_id.contains("screen")
+                                {
+                                    matched_screen_user = Some(p.user_id);
                                 } else {
                                     matched_cam_user = Some(p.user_id);
-                                    break;
                                 }
+                                break;
                             }
                         }
                     }
@@ -487,6 +541,21 @@ impl VoiceManager {
                             &format!("[VoiceManager] Matched camera stream for user {user_id}")
                                 .into(),
                         );
+                        remote_video_tracks_for_cb
+                            .borrow_mut()
+                            .insert((user_id, VoiceVideoTrackKind::Camera), track.clone());
+                        if let Some(&pref) = remote_track_codecs_for_cb
+                            .borrow()
+                            .get(&(user_id, VoiceVideoTrackKind::Camera))
+                        {
+                            Self::apply_codec_to_subscriber_track(
+                                &subscriber_pc_for_track,
+                                Some(&track),
+                                user_id,
+                                VoiceVideoTrackKind::Camera,
+                                pref,
+                            );
+                        }
                         remote_video_streams_signal.update(|map| {
                             map.insert(user_id, stream.clone());
                         });
@@ -495,6 +564,21 @@ impl VoiceManager {
                             &format!("[VoiceManager] Matched screen stream for user {user_id}")
                                 .into(),
                         );
+                        remote_video_tracks_for_cb
+                            .borrow_mut()
+                            .insert((user_id, VoiceVideoTrackKind::Screen), track.clone());
+                        if let Some(&pref) = remote_track_codecs_for_cb
+                            .borrow()
+                            .get(&(user_id, VoiceVideoTrackKind::Screen))
+                        {
+                            Self::apply_codec_to_subscriber_track(
+                                &subscriber_pc_for_track,
+                                Some(&track),
+                                user_id,
+                                VoiceVideoTrackKind::Screen,
+                                pref,
+                            );
+                        }
                         remote_screen_streams_signal.update(|map| {
                             map.insert(user_id, stream.clone());
                         });
@@ -577,6 +661,8 @@ impl VoiceManager {
             screen_stream: Rc::new(RefCell::new(None)),
             screen_sender: Rc::new(RefCell::new(None)),
             screen_audio_sender: Rc::new(RefCell::new(None)),
+            remote_video_tracks,
+            remote_track_codecs,
             _on_screen_ended: Rc::new(RefCell::new(None)),
         };
 
@@ -631,18 +717,11 @@ impl VoiceManager {
             }
 
             if let Some(cam) = call.camera_stream.borrow_mut().take() {
-                for track in cam.get_tracks().iter() {
-                    let t: MediaStreamTrack = track.unchecked_into();
-                    t.stop();
-                }
+                Self::stop_media_stream_tracks(&cam);
             }
 
             if let Some(scr) = call.screen_stream.borrow_mut().take() {
-                for track in scr.get_tracks().iter() {
-                    let t: MediaStreamTrack = track.unchecked_into();
-                    t.set_onended(None);
-                    t.stop();
-                }
+                Self::stop_media_stream_tracks(&scr);
             }
             *call._on_screen_ended.borrow_mut() = None;
 
@@ -663,6 +742,12 @@ impl VoiceManager {
 
         PENDING_REMOTE_VIDEO_TRACKS.with(|q| q.borrow_mut().clear());
 
+        if let Some(cam) = voice_ctx.local_camera_stream.get_clone_untracked() {
+            Self::stop_media_stream_tracks(&cam);
+        }
+        if let Some(scr) = voice_ctx.local_screen_stream.get_clone_untracked() {
+            Self::stop_media_stream_tracks(&scr);
+        }
         voice_ctx
             .connection_status
             .set(VoiceConnectionStatus::Disconnected);
@@ -687,6 +772,9 @@ impl VoiceManager {
         voice_ctx
             .remote_screen_audio_streams
             .set(std::collections::HashMap::new());
+        voice_ctx
+            .remote_track_codecs
+            .set(std::collections::HashMap::new());
         PENDING_REMOTE_VIDEO_TRACKS.with(|cell| {
             cell.borrow_mut().clear();
         });
@@ -700,6 +788,7 @@ impl VoiceManager {
     }
 
     pub fn set_muted(is_muted: bool, voice_ctx: VoiceContext, user_profile: UserProfileContext) {
+        MUTED_BY_DEAFEN.with(|flag| flag.set(false));
         user_profile.is_muted.set(is_muted);
 
         let cell = get_active_call_cell();
@@ -707,7 +796,7 @@ impl VoiceManager {
         if let Some(call) = guard.as_ref() {
             call.mic_track.set_enabled(!is_muted);
             let cid = call.channel_id;
-            let deafened = user_profile.is_deafened.get();
+            let deafened = user_profile.is_deafened.get_untracked();
             wasm_bindgen_futures::spawn_local(async move {
                 let _ = WsService::update_voice_state(cid, is_muted, deafened).await;
             });
@@ -726,17 +815,27 @@ impl VoiceManager {
         user_profile.is_deafened.set(is_deafened);
 
         if is_deafened {
-            user_profile.is_muted.set(true);
+            let already_muted = user_profile.is_muted.get_untracked();
+            if !already_muted {
+                MUTED_BY_DEAFEN.with(|flag| flag.set(true));
+                user_profile.is_muted.set(true);
+            }
+        } else {
+            let should_unmute = MUTED_BY_DEAFEN.with(|flag| {
+                let was_auto_muted = flag.get();
+                flag.set(false);
+                was_auto_muted
+            });
+            if should_unmute {
+                user_profile.is_muted.set(false);
+            }
         }
 
         let cell = get_active_call_cell();
         let guard = cell.borrow();
         if let Some(call) = guard.as_ref() {
-            if is_deafened {
-                call.mic_track.set_enabled(false);
-            } else if !user_profile.is_muted.get() {
-                call.mic_track.set_enabled(true);
-            }
+            let muted = user_profile.is_muted.get_untracked();
+            call.mic_track.set_enabled(!muted);
 
             let vol = if is_deafened { 0.0 } else { 1.0 };
             for el in call.audio_elements.borrow().iter() {
@@ -752,7 +851,6 @@ impl VoiceManager {
             }
 
             let cid = call.channel_id;
-            let muted = user_profile.is_muted.get();
             wasm_bindgen_futures::spawn_local(async move {
                 let _ = WsService::update_voice_state(cid, muted, is_deafened).await;
             });
@@ -842,6 +940,8 @@ impl VoiceManager {
                         .await;
                     }
 
+                    Self::reapply_subscriber_track_codecs(&subscriber_pc);
+
                     let answer_promise = subscriber_pc.create_answer();
                     let answer_val = wasm_bindgen_futures::JsFuture::from(answer_promise)
                         .await
@@ -901,16 +1001,55 @@ impl VoiceManager {
         Ok(())
     }
 
+    pub fn supported_video_send_codecs() -> Vec<VideoCodecPreference> {
+        let Some(capabilities) = web_sys::RtcRtpSender::get_capabilities("video") else {
+            return vec![VideoCodecPreference::Vp8];
+        };
+        let codecs_arr = capabilities.get_codecs();
+        let mut supported = Vec::new();
+        for pref in [
+            VideoCodecPreference::Vp8,
+            VideoCodecPreference::H264,
+            VideoCodecPreference::Vp9,
+            VideoCodecPreference::Av1,
+        ] {
+            let target_mime = pref.mime_type();
+            let has_codec = (0..codecs_arr.length()).any(|i| {
+                let codec: web_sys::RtcRtpCodecCapability = codecs_arr.get(i).unchecked_into();
+                codec.get_mime_type().eq_ignore_ascii_case(target_mime)
+            });
+            if has_codec {
+                supported.push(pref);
+            }
+        }
+        if supported.is_empty() {
+            supported.push(VideoCodecPreference::Vp8);
+        }
+        supported
+    }
+
     pub fn apply_codec_preference(
         transceiver: &web_sys::RtcRtpTransceiver,
         pref: gilvave_core::dto::voice::VideoCodecPreference,
     ) {
+        if let Err(err) = Self::apply_codec_preference_for_kind(transceiver, pref, true) {
+            web_sys::console::warn_1(&format!("[VoiceManager] {err}").into());
+        }
+    }
+
+    fn apply_codec_preference_for_kind(
+        transceiver: &web_sys::RtcRtpTransceiver,
+        pref: gilvave_core::dto::voice::VideoCodecPreference,
+        is_sender: bool,
+    ) -> Result<(), String> {
         let target_mime = pref.mime_type();
 
-        let capabilities = match web_sys::RtcRtpReceiver::get_capabilities("video") {
-            Some(c) => c,
-            None => return,
-        };
+        let capabilities = if is_sender {
+            web_sys::RtcRtpSender::get_capabilities("video")
+        } else {
+            web_sys::RtcRtpReceiver::get_capabilities("video")
+        }
+        .ok_or_else(|| "Video RTP capabilities are unavailable".to_string())?;
 
         let codecs_arr = capabilities.get_codecs();
         let preferred = js_sys::Array::new();
@@ -927,8 +1066,188 @@ impl VoiceManager {
             }
         }
 
+        if preferred.length() == 0 {
+            return Err(format!(
+                "Codec {target_mime} is not supported on this device ({})",
+                if is_sender { "encode" } else { "decode" }
+            ));
+        }
+
         let final_codecs = preferred.concat(&others);
         transceiver.set_codec_preferences(&final_codecs);
+        Ok(())
+    }
+
+    pub async fn update_active_video_codec(codec: VideoCodecPreference) -> Result<(), String> {
+        let Some((channel_id, publisher_pc, cam_sender, scr_sender)) = ACTIVE_CALL.with(|cell| {
+            let guard = cell.borrow();
+            let call = guard.as_ref()?;
+            Some((
+                call.channel_id,
+                call.publisher_pc.clone(),
+                call.camera_sender.borrow().clone(),
+                call.screen_sender.borrow().clone(),
+            ))
+        }) else {
+            return Ok(());
+        };
+
+        let mut updated = false;
+        for sender in [cam_sender, scr_sender].into_iter().flatten() {
+            for trans in publisher_pc.get_transceivers().iter() {
+                let t: web_sys::RtcRtpTransceiver = trans.unchecked_into();
+                if t.sender() == sender {
+                    Self::apply_codec_preference_for_kind(&t, codec, true)?;
+                    web_sys::console::log_1(
+                        &format!(
+                            "[VoiceManager] Applied publisher codec preference: {:?} (mid={:?})",
+                            codec,
+                            t.mid()
+                        )
+                        .into(),
+                    );
+                    updated = true;
+                }
+            }
+        }
+
+        if updated {
+            Self::renegotiate_publisher(channel_id, &publisher_pc).await?;
+        } else {
+            web_sys::console::warn_1(
+                &"[VoiceManager] update_active_video_codec found no matching active video sender"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn apply_remote_track_codec(
+        channel_id: ChannelId,
+        user_id: UserId,
+        track_kind: VoiceVideoTrackKind,
+        codec: VideoCodecPreference,
+    ) {
+        let Some((subscriber_pc, track_opt)) = ACTIVE_CALL.with(|cell| {
+            let guard = cell.borrow();
+            let call = guard.as_ref().filter(|c| c.channel_id == channel_id)?;
+            call.remote_track_codecs
+                .borrow_mut()
+                .insert((user_id, track_kind), codec);
+            let track_opt = call
+                .remote_video_tracks
+                .borrow()
+                .get(&(user_id, track_kind))
+                .cloned();
+            Some((call.subscriber_pc.clone(), track_opt))
+        }) else {
+            return;
+        };
+
+        Self::apply_codec_to_subscriber_track(
+            &subscriber_pc,
+            track_opt.as_ref(),
+            user_id,
+            track_kind,
+            codec,
+        );
+    }
+
+    fn apply_codec_to_subscriber_track(
+        subscriber_pc: &RtcPeerConnection,
+        track_opt: Option<&MediaStreamTrack>,
+        user_id: UserId,
+        track_kind: VoiceVideoTrackKind,
+        codec: VideoCodecPreference,
+    ) {
+        let prefix = match track_kind {
+            VoiceVideoTrackKind::Camera => format!("camera-{user_id}-"),
+            VoiceVideoTrackKind::Screen => format!("screen-{user_id}-"),
+        };
+
+        let mut prefix_fallback: Option<web_sys::RtcRtpTransceiver> = None;
+        for trans in subscriber_pc.get_transceivers().iter() {
+            let t: web_sys::RtcRtpTransceiver = trans.unchecked_into();
+            if t.stopped() || t.direction() == web_sys::RtcRtpTransceiverDirection::Inactive {
+                continue;
+            }
+            let recv_track = t.receiver().track();
+            if recv_track.kind() != "video" {
+                continue;
+            }
+            if track_opt.is_some_and(|expected| recv_track == *expected) {
+                if let Err(err) = Self::apply_codec_preference_for_kind(&t, codec, false) {
+                    web_sys::console::warn_1(&format!("[VoiceManager] {err}").into());
+                }
+                return;
+            }
+            if prefix_fallback.is_none() && recv_track.id().starts_with(&prefix) {
+                prefix_fallback = Some(t);
+            }
+        }
+
+        if let Some(t) = prefix_fallback
+            && let Err(err) = Self::apply_codec_preference_for_kind(&t, codec, false)
+        {
+            web_sys::console::warn_1(&format!("[VoiceManager] {err}").into());
+        }
+    }
+
+    fn reapply_subscriber_track_codecs(subscriber_pc: &RtcPeerConnection) {
+        let entries = ACTIVE_CALL.with(|cell| {
+            let guard = cell.borrow();
+            let Some(call) = guard.as_ref() else {
+                return Vec::new();
+            };
+            let tracks = call.remote_video_tracks.borrow();
+            call.remote_track_codecs
+                .borrow()
+                .iter()
+                .map(|(&(uid, kind), &codec)| (uid, kind, codec, tracks.get(&(uid, kind)).cloned()))
+                .collect::<Vec<_>>()
+        });
+
+        for (uid, kind, codec, track_opt) in entries {
+            Self::apply_codec_to_subscriber_track(
+                subscriber_pc,
+                track_opt.as_ref(),
+                uid,
+                kind,
+                codec,
+            );
+        }
+    }
+
+    fn register_matched_remote_video_track(
+        user_id: UserId,
+        track_kind: VoiceVideoTrackKind,
+        track: &MediaStreamTrack,
+    ) {
+        let Some((subscriber_pc, pref_opt)) = ACTIVE_CALL.with(|cell| {
+            let guard = cell.borrow();
+            let call = guard.as_ref()?;
+            call.remote_video_tracks
+                .borrow_mut()
+                .insert((user_id, track_kind), track.clone());
+            let pref = call
+                .remote_track_codecs
+                .borrow()
+                .get(&(user_id, track_kind))
+                .copied();
+            Some((call.subscriber_pc.clone(), pref))
+        }) else {
+            return;
+        };
+
+        if let Some(pref) = pref_opt {
+            Self::apply_codec_to_subscriber_track(
+                &subscriber_pc,
+                Some(track),
+                user_id,
+                track_kind,
+                pref,
+            );
+        }
     }
 
     pub fn try_match_pending_video_tracks(
@@ -958,10 +1277,15 @@ impl VoiceManager {
                 if let Some(i) = idx
                     && i < list.len()
                 {
-                    let (stream, _, _, _) = list.remove(i);
+                    let (stream, track, _, _) = list.remove(i);
                     web_sys::console::log_1(
                         &format!("[VoiceManager] Matched pending screen track for user {user_id}")
                             .into(),
+                    );
+                    Self::register_matched_remote_video_track(
+                        user_id,
+                        VoiceVideoTrackKind::Screen,
+                        &track,
                     );
                     voice_ctx.remote_screen_streams.update(|map| {
                         map.insert(user_id, stream);
@@ -988,10 +1312,15 @@ impl VoiceManager {
                 if let Some(i) = idx
                     && i < list.len()
                 {
-                    let (stream, _, _, _) = list.remove(i);
+                    let (stream, track, _, _) = list.remove(i);
                     web_sys::console::log_1(
                         &format!("[VoiceManager] Matched pending camera track for user {user_id}")
                             .into(),
+                    );
+                    Self::register_matched_remote_video_track(
+                        user_id,
+                        VoiceVideoTrackKind::Camera,
+                        &track,
                     );
                     voice_ctx.remote_video_streams.update(|map| {
                         map.insert(user_id, stream);
@@ -1002,6 +1331,24 @@ impl VoiceManager {
     }
 
     pub async fn toggle_camera(voice_ctx: VoiceContext) -> Result<(), String> {
+        if CAMERA_TOGGLING.with(|busy| {
+            if busy.get() {
+                true
+            } else {
+                busy.set(true);
+                false
+            }
+        }) {
+            return Ok(());
+        }
+        struct ResetBusy;
+        impl Drop for ResetBusy {
+            fn drop(&mut self) {
+                CAMERA_TOGGLING.with(|busy| busy.set(false));
+            }
+        }
+        let _busy_guard = ResetBusy;
+
         let (channel_id, publisher_pc, cam_stream_cell, cam_sender_cell) = {
             let cell = get_active_call_cell();
             let guard = cell.borrow();
@@ -1016,32 +1363,27 @@ impl VoiceManager {
             )
         };
 
-        if voice_ctx.is_camera_on.get() {
+        if voice_ctx.is_camera_on.get_untracked() {
             if let Some(stream) = cam_stream_cell.borrow_mut().take() {
-                let tracks = stream.get_tracks();
-                for i in 0..tracks.length() {
-                    let t: MediaStreamTrack = tracks.get(i).unchecked_into();
-                    t.stop();
-                }
+                Self::stop_media_stream_tracks(&stream);
             }
-            if let Some(stream) = voice_ctx.local_camera_stream.get_clone() {
-                let tracks = stream.get_tracks();
-                for i in 0..tracks.length() {
-                    let t: MediaStreamTrack = tracks.get(i).unchecked_into();
-                    t.stop();
-                }
+            if let Some(stream) = voice_ctx.local_camera_stream.get_clone_untracked() {
+                Self::stop_media_stream_tracks(&stream);
             }
-            if let Some(sender) = cam_sender_cell.borrow_mut().take() {
+            let cam_sender = cam_sender_cell.borrow_mut().take();
+            if let Some(sender) = cam_sender {
                 if let Some(track) = sender.track() {
+                    track.set_enabled(false);
                     track.stop();
                 }
+                let _ = wasm_bindgen_futures::JsFuture::from(sender.replace_track(None)).await;
                 publisher_pc.remove_track(&sender);
             }
 
             voice_ctx.is_camera_on.set(false);
             voice_ctx.local_camera_stream.set(None);
 
-            let is_scr = voice_ctx.is_screen_sharing.get();
+            let is_scr = voice_ctx.is_screen_sharing.get_untracked();
             let _ = WsService::update_voice_video_state(channel_id, false, is_scr).await;
 
             Self::renegotiate_publisher(channel_id, &publisher_pc).await?;
@@ -1063,8 +1405,16 @@ impl VoiceManager {
                 .map_err(|e| format!("Failed to acquire camera: {e:?}"))?;
 
             let stream: MediaStream = stream_js.unchecked_into();
+            if !Self::is_current_publisher(&publisher_pc)
+                || cam_stream_cell.borrow().is_some()
+                || voice_ctx.is_camera_on.get_untracked()
+            {
+                Self::stop_media_stream_tracks(&stream);
+                return Ok(());
+            }
             let video_tracks = stream.get_video_tracks();
             if video_tracks.length() == 0 {
+                Self::stop_media_stream_tracks(&stream);
                 return Err("No video track found in camera stream".to_string());
             }
             let track: MediaStreamTrack = video_tracks.get(0).unchecked_into();
@@ -1074,7 +1424,10 @@ impl VoiceManager {
             for trans in publisher_pc.get_transceivers().iter() {
                 let t: web_sys::RtcRtpTransceiver = trans.unchecked_into();
                 if t.sender() == sender {
-                    Self::apply_codec_preference(&t, voice_ctx.video_codec_preference.get());
+                    Self::apply_codec_preference(
+                        &t,
+                        voice_ctx.video_codec_preference.get_untracked(),
+                    );
                 }
             }
 
@@ -1084,7 +1437,7 @@ impl VoiceManager {
             voice_ctx.is_camera_on.set(true);
             voice_ctx.local_camera_stream.set(Some(stream));
 
-            let is_scr = voice_ctx.is_screen_sharing.get();
+            let is_scr = voice_ctx.is_screen_sharing.get_untracked();
             let _ = WsService::update_voice_video_state(channel_id, true, is_scr).await;
 
             Self::renegotiate_publisher(channel_id, &publisher_pc).await?;
@@ -1105,6 +1458,7 @@ impl VoiceManager {
         for track in stream.get_tracks().iter() {
             let track: MediaStreamTrack = track.unchecked_into();
             track.set_onended(None);
+            track.set_enabled(false);
             track.stop();
         }
     }
@@ -1441,6 +1795,16 @@ impl VoiceManager {
             .map_err(|e| format!("{e:?}"))?;
         let offer_desc: RtcSessionDescriptionInit = offer_val.clone().unchecked_into();
         let offer_sdp = get_sdp_from_js(&offer_val);
+        let m_video: Vec<&str> = offer_sdp
+            .lines()
+            .filter(|l| l.starts_with("m=video "))
+            .collect();
+        web_sys::console::log_1(
+            &format!(
+                "[VoiceManager] Publisher renegotiate offer screen_stream_id={screen_stream_id:?}, m=video lines={m_video:?}"
+            )
+            .into(),
+        );
 
         let set_pub_local = publisher_pc.set_local_description(&offer_desc);
         wasm_bindgen_futures::JsFuture::from(set_pub_local)

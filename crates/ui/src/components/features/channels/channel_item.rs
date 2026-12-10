@@ -1,13 +1,19 @@
 use sycamore::prelude::*;
 
 use crate::components::{
-    common::{ChannelContext, VoiceContext, classes},
+    common::{
+        ChannelContext, ServerContext, UserProfileContext, VoiceContext, classes,
+        resolve_user_avatar,
+    },
     ui::icons::{HashIcon, Volume2Icon},
 };
 use gilvave_core::dto::servers::channels::{ChannelType, ChannelView};
 
 #[component(inline_props)]
 fn MiniVoiceMember(participant: gilvave_core::dto::voice::VoiceParticipantView) -> View {
+    let user_profile = use_context::<UserProfileContext>();
+    let server_context = use_context::<ServerContext>();
+    let user_id = participant.user_id;
     let initial = participant
         .username
         .chars()
@@ -16,14 +22,10 @@ fn MiniVoiceMember(participant: gilvave_core::dto::voice::VoiceParticipantView) 
         .to_uppercase()
         .to_string();
     let is_speaking = participant.is_speaking && !participant.is_muted;
-    let avatar = participant.avatar;
     let username = participant.username;
 
-    let avatar_view = if !avatar.is_empty() {
-        view! { img(src=avatar, class="voice-member-avatar", alt="") }
-    } else {
-        view! { span(class="voice-member-initial") { (initial) } }
-    };
+    let avatar_memo =
+        create_memo(move || resolve_user_avatar(user_id, user_profile, server_context));
 
     view! {
         div(class=classes(vec![
@@ -31,7 +33,15 @@ fn MiniVoiceMember(participant: gilvave_core::dto::voice::VoiceParticipantView) 
             ("speaking", is_speaking.into()).into(),
             ("muted", participant.is_muted.into()).into(),
         ])) {
-            (avatar_view)
+            (move || {
+                let avatar = avatar_memo.get_clone();
+                if !avatar.is_empty() {
+                    view! { img(src=avatar, class="voice-member-avatar", alt="") }
+                } else {
+                    let init = initial.clone();
+                    view! { span(class="voice-member-initial") { (init) } }
+                }
+            })
             span(class="voice-member-name") { (username) }
         }
     }

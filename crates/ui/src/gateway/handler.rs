@@ -4,7 +4,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use gilvave_core::{
     dto::{
         messages::MessageView,
-        voice::{VoiceParticipantView, VoiceSignalData},
+        voice::{VideoCodecPreference, VoiceParticipantView, VoiceSignalData, VoiceVideoTrackKind},
         ws::ServerRecieve,
     },
     ids::{ChannelId, MessageId, ServerId, UserId},
@@ -74,6 +74,12 @@ pub enum GatewayEvent {
         user_id: UserId,
         is_camera_on: bool,
         is_screen_sharing: bool,
+    },
+    VoiceTrackCodec {
+        channel_id: ChannelId,
+        user_id: UserId,
+        track_kind: VoiceVideoTrackKind,
+        codec: VideoCodecPreference,
     },
 }
 
@@ -308,6 +314,19 @@ pub async fn handle(text: &str) {
                     user_id,
                     is_camera_on,
                     is_screen_sharing,
+                });
+            }
+            ServerRecieve::VoiceTrackCodec {
+                channel_id,
+                user_id,
+                track_kind,
+                codec,
+            } => {
+                dispatch_gateway_event(GatewayEvent::VoiceTrackCodec {
+                    channel_id,
+                    user_id,
+                    track_kind,
+                    codec,
                 });
             }
         },

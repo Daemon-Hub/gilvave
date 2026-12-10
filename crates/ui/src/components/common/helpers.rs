@@ -1,4 +1,42 @@
+use super::contexts::{ServerContext, UserProfileContext};
+use gilvave_core::ids::UserId;
 use sycamore::prelude::*;
+
+/// Resolves a user's avatar URL from already-loaded client state (`UserProfileContext` and `ServerContext`).
+pub fn resolve_user_avatar(
+    user_id: UserId,
+    user_profile: UserProfileContext,
+    server_context: ServerContext,
+) -> String {
+    if user_profile.user_id.get() == Some(user_id) {
+        let my_avatar = user_profile.avatar.get_clone();
+        if !my_avatar.is_empty() {
+            return my_avatar;
+        }
+    }
+
+    if let Some(avatar) = server_context.members.with(|members| {
+        members
+            .iter()
+            .find(|m| m.user_id == user_id && !m.avatar.is_empty())
+            .map(|m| m.avatar.clone())
+    }) {
+        return avatar;
+    }
+
+    if let Some(avatar) = user_profile.friends.with(|friends| {
+        friends
+            .iter()
+            .find(|f| f.id == user_id && !f.avatar.is_empty())
+            .map(|f| f.avatar.clone())
+    }) {
+        return avatar;
+    }
+
+    server_context
+        .known_avatars
+        .with(|avatars| avatars.get(&user_id).cloned().unwrap_or_default())
+}
 
 /// Правило добавления класса
 pub enum ClassRule {

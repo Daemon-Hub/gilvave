@@ -166,8 +166,43 @@ pub fn HomePanel() -> View {
         online_users: create_signal::<std::collections::HashSet<gilvave_core::ids::UserId>>(
             std::collections::HashSet::new(),
         ),
+        known_avatars: create_signal::<std::collections::HashMap<gilvave_core::ids::UserId, String>>(
+            std::collections::HashMap::new(),
+        ),
     };
     provide_context(server_context);
+
+    let last_members_server_id = create_signal::<Option<gilvave_core::ids::ServerId>>(None);
+    create_effect(move || {
+        let current_srv_id = server_context
+            .current
+            .with(|s| s.as_ref().map(|srv| srv.id));
+        if let Some(server_id) = current_srv_id {
+            let already_loaded = last_members_server_id.get_untracked() == Some(server_id)
+                && server_context.members.with_untracked(|m| !m.is_empty());
+            if !already_loaded {
+                last_members_server_id.set(Some(server_id));
+                spawn_local_scoped(async move {
+                    let _ = WsService::server_online(server_id).await;
+                    if let Ok(members) = Api::get_members(server_id).await
+                        && server_context
+                            .current
+                            .with_untracked(|s| s.as_ref().map(|srv| srv.id))
+                            == Some(server_id)
+                    {
+                        cache_member_avatars(server_context, &members);
+                        server_context.members.set(members);
+                    }
+                });
+            }
+        } else {
+            last_members_server_id.set(None);
+            server_context.members.set(vec![]);
+            server_context
+                .online_users
+                .set(std::collections::HashSet::new());
+        }
+    });
 
     let channel_context = ChannelContext {
         text: create_signal::<Vec<ChannelView>>(vec![]),
@@ -215,6 +250,7 @@ pub fn HomePanel() -> View {
         remote_video_streams: create_signal(std::collections::HashMap::new()),
         remote_screen_streams: create_signal(std::collections::HashMap::new()),
         remote_screen_audio_streams: create_signal(std::collections::HashMap::new()),
+        remote_track_codecs: create_signal(std::collections::HashMap::new()),
         pinned_user_id: create_signal(None),
         selected_screen_user_id: create_signal(None),
         is_focus_mode: create_signal(false),
@@ -373,6 +409,7 @@ pub fn HomePanel() -> View {
                             channel_id,
                             participant,
                         } => {
+                            let joined_user_id = participant.user_id;
                             voice_context.channel_participants.update(|map| {
                                 let list = map.entry(channel_id).or_default();
                                 list.retain(|p| p.user_id != participant.user_id);
@@ -383,6 +420,30 @@ pub fn HomePanel() -> View {
                                     list.retain(|p| p.user_id != participant.user_id);
                                     list.push(participant);
                                 });
+                            }
+                            if let Some(srv_id) = server_context
+                                .current
+                                .with_untracked(|s| s.as_ref().map(|srv| srv.id))
+                            {
+                                let is_current_srv_voice = channel_context
+                                    .voice
+                                    .with_untracked(|chs| chs.iter().any(|c| c.id == channel_id));
+                                let known_member = server_context.members.with_untracked(|m| {
+                                    m.iter().any(|mem| mem.user_id == joined_user_id)
+                                });
+                                if is_current_srv_voice && !known_member {
+                                    spawn_local_scoped(async move {
+                                        if let Ok(members) = Api::get_members(srv_id).await
+                                            && server_context
+                                                .current
+                                                .with_untracked(|s| s.as_ref().map(|srv| srv.id))
+                                                == Some(srv_id)
+                                        {
+                                            cache_member_avatars(server_context, &members);
+                                            server_context.members.set(members);
+                                        }
+                                    });
+                                }
                             }
                         }
                         crate::gateway::handler::GatewayEvent::VoiceParticipantLeft {
@@ -403,6 +464,16 @@ pub fn HomePanel() -> View {
                                 });
                                 voice_context.remote_screen_audio_streams.update(|map| {
                                     map.remove(&user_id);
+                                });
+                                voice_context.remote_track_codecs.update(|map| {
+                                    map.remove(&(
+                                        user_id,
+                                        gilvave_core::dto::voice::VoiceVideoTrackKind::Camera,
+                                    ));
+                                    map.remove(&(
+                                        user_id,
+                                        gilvave_core::dto::voice::VoiceVideoTrackKind::Screen,
+                                    ));
                                 });
                                 if voice_context.selected_screen_user_id.get() == Some(user_id) {
                                     voice_context.selected_screen_user_id.set(None);
@@ -479,6 +550,12 @@ pub fn HomePanel() -> View {
                                     voice_context.remote_video_streams.update(|map| {
                                         map.remove(&user_id);
                                     });
+                                    voice_context.remote_track_codecs.update(|map| {
+                                        map.remove(&(
+                                            user_id,
+                                            gilvave_core::dto::voice::VoiceVideoTrackKind::Camera,
+                                        ));
+                                    });
                                 }
                                 if !is_screen_sharing {
                                     voice_context.remote_screen_streams.update(|map| {
@@ -486,6 +563,12 @@ pub fn HomePanel() -> View {
                                     });
                                     voice_context.remote_screen_audio_streams.update(|map| {
                                         map.remove(&user_id);
+                                    });
+                                    voice_context.remote_track_codecs.update(|map| {
+                                        map.remove(&(
+                                            user_id,
+                                            gilvave_core::dto::voice::VoiceVideoTrackKind::Screen,
+                                        ));
                                     });
                                     if voice_context.selected_screen_user_id.get() == Some(user_id)
                                     {
@@ -509,6 +592,21 @@ pub fn HomePanel() -> View {
                                     );
                                 }
                             }
+                        }
+                        crate::gateway::handler::GatewayEvent::VoiceTrackCodec {
+                            channel_id,
+                            user_id,
+                            track_kind,
+                            codec,
+                        } => {
+                            if voice_context.current_channel_id.get() == Some(channel_id) {
+                                voice_context.remote_track_codecs.update(|map| {
+                                    map.insert((user_id, track_kind), codec);
+                                });
+                            }
+                            crate::voice::VoiceManager::apply_remote_track_codec(
+                                channel_id, user_id, track_kind, codec,
+                            );
                         }
                         crate::gateway::handler::GatewayEvent::VoiceSignal {
                             channel_id,
@@ -934,6 +1032,18 @@ fn ImageLightbox(lightbox_sig: Signal<Option<(String, String)>>) -> View {
             }
         }
     }
+}
+
+fn cache_member_avatars(server_context: ServerContext, members: &[MemberView]) {
+    server_context.known_avatars.update(|map| {
+        for member in members {
+            if member.avatar.is_empty() {
+                map.remove(&member.user_id);
+            } else {
+                map.insert(member.user_id, member.avatar.clone());
+            }
+        }
+    });
 }
 
 async fn sync_servers_to_context(server_context: ServerContext) -> bool {

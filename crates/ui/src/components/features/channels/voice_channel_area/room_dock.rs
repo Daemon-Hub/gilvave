@@ -1,7 +1,7 @@
 //! Connected voice channel room stage with participant cards, screen share theater, adaptive grid, and floating dock controls.
 
 use crate::components::{
-    common::{UserProfileContext, VoiceContext, classes},
+    common::{ServerContext, UserProfileContext, VoiceContext, classes, resolve_user_avatar},
     ui::{
         context_menu::{ContextMenuContext, ContextMenuItem},
         icons::{
@@ -327,6 +327,7 @@ fn ParticipantCard(
     is_filmstrip: bool,
 ) -> View {
     let user_profile = use_context::<UserProfileContext>();
+    let server_context = use_context::<ServerContext>();
     let voice_ctx = use_context::<VoiceContext>();
     let card_ref = create_node_ref();
 
@@ -337,11 +338,8 @@ fn ParticipantCard(
     } else {
         participant.username.clone()
     };
-    let avatar = if is_me && !user_profile.avatar.get_clone().is_empty() {
-        user_profile.avatar.get_clone()
-    } else {
-        participant.avatar.clone()
-    };
+    let avatar_memo =
+        create_memo(move || resolve_user_avatar(user_id, user_profile, server_context));
     let initial = username
         .chars()
         .next()
@@ -435,19 +433,17 @@ fn ParticipantCard(
     });
     let is_pinned = create_memo(move || voice_ctx.pinned_user_id.get() == Some(user_id));
 
-    let avatar_sig = create_signal(avatar);
     let initial_sig = create_signal(initial);
     let username_sig = create_signal(username);
 
     let on_card_click = move |_| {
         if is_filmstrip {
             let sharing = is_screen_sharing.get_untracked();
-            sycamore::reactive::batch(|| {
-                if sharing {
-                    voice_ctx.selected_screen_user_id.set(Some(user_id));
-                }
+            if sharing {
+                voice_ctx.selected_screen_user_id.set(Some(user_id));
+            } else {
                 voice_ctx.pinned_user_id.set(Some(user_id));
-            });
+            }
         }
     };
 
@@ -525,8 +521,8 @@ fn ParticipantCard(
                         }
                         div(class="tile-info-bar") {
                             div(class="tile-info-user") {
-                                (if !avatar_sig.get_clone().is_empty() {
-                                    let src = avatar_sig.get_clone();
+                                (if !avatar_memo.get_clone().is_empty() {
+                                    let src = avatar_memo.get_clone();
                                     view! { img(src=src, alt="", class="tile-mini-avatar") }
                                 } else {
                                     let init = initial_sig.get_clone();
@@ -541,21 +537,19 @@ fn ParticipantCard(
                             }
                             div(class="tile-info-badges") {
                                 (if is_muted.get() {
-                                    view! { span(class="tile-badge muted", title="Микрофон выключен") { MicOffIcon() } }
-                                } else if is_speaking.get() {
-                                    view! { span(class="tile-badge speaking", title="Говорит") { MicIcon() } }
+                                    view! { span(class="tile-badge muted", title="Микрофон выключен", aria-label="Микрофон выключен") { MicOffIcon() } }
                                 } else {
                                     view! {}
                                 })
 
                                 (if is_deafened.get() {
-                                    view! { span(class="tile-badge deafened", title="Звук выключен") { HeadphonesOffIcon() } }
+                                    view! { span(class="tile-badge deafened", title="Звук выключен", aria-label="Звук выключен") { HeadphonesOffIcon() } }
                                 } else {
                                     view! {}
                                 })
 
                                 (if is_screen_sharing.get() {
-                                    view! { span(class="tile-badge screen", title="Транслирует экран") { ScreenShareIcon() } }
+                                    view! { span(class="tile-badge screen", title="Транслирует экран", aria-label="Транслирует экран") { ScreenShareIcon() } }
                                 } else {
                                     view! {}
                                 })
@@ -570,8 +564,8 @@ fn ParticipantCard(
                         }
                         div(class="tile-info-bar") {
                             div(class="tile-info-user") {
-                                (if !avatar_sig.get_clone().is_empty() {
-                                    let src = avatar_sig.get_clone();
+                                (if !avatar_memo.get_clone().is_empty() {
+                                    let src = avatar_memo.get_clone();
                                     view! { img(src=src, alt="", class="tile-mini-avatar") }
                                 } else {
                                     let init = initial_sig.get_clone();
@@ -580,7 +574,7 @@ fn ParticipantCard(
                                 span(class="participant-username") { (username_sig.get_clone()) }
                             }
                             div(class="tile-info-badges") {
-                                span(class="tile-badge video-active", title="Камера подключается") { VideoIcon() }
+                                span(class="tile-badge video-active", title="Камера подключается", aria-label="Камера подключается") { VideoIcon() }
                             }
                         }
                     }
@@ -594,8 +588,8 @@ fn ParticipantCard(
                                     ("muted", is_muted.into()).into(),
                                 ])
                             ) {}
-                            (if !avatar_sig.get_clone().is_empty() {
-                                let src = avatar_sig.get_clone();
+                            (if !avatar_memo.get_clone().is_empty() {
+                                let src = avatar_memo.get_clone();
                                 view! { img(src=src, alt="", class="participant-avatar-img") }
                             } else {
                                 let init = initial_sig.get_clone();
@@ -620,32 +614,18 @@ fn ParticipantCard(
                             div(class="participant-status-badges") {
                                 (if is_muted.get() {
                                     view! {
-                                        span(class="status-pill muted", title="Микрофон выключен") {
+                                        span(class="status-pill muted", title="Микрофон выключен", aria-label="Микрофон выключен") {
                                             MicOffIcon()
-                                            span { "Без микрофона" }
-                                        }
-                                    }
-                                } else if is_speaking.get() {
-                                    view! {
-                                        span(class="status-pill active", title="Микрофон активен") {
-                                            MicIcon()
-                                            span { "В эфире" }
                                         }
                                     }
                                 } else {
-                                    view! {
-                                        span(class="status-pill idle", title="Микрофон включен") {
-                                            MicIcon()
-                                            span { "На связи" }
-                                        }
-                                    }
+                                    view! {}
                                 })
 
                                 (if is_deafened.get() {
                                     view! {
-                                        span(class="status-pill deafened", title="Звук выключен") {
+                                        span(class="status-pill deafened", title="Звук выключен", aria-label="Звук выключен") {
                                             HeadphonesOffIcon()
-                                            span { "Без звука" }
                                         }
                                     }
                                 } else {
@@ -654,9 +634,8 @@ fn ParticipantCard(
 
                                 (if is_camera_on.get() {
                                     view! {
-                                        span(class="status-pill video-active", title="Камера включена") {
+                                        span(class="status-pill video-active", title="Камера включена", aria-label="Камера включена") {
                                             VideoIcon()
-                                            span { "Камера" }
                                         }
                                     }
                                 } else {
@@ -665,9 +644,8 @@ fn ParticipantCard(
 
                                 (if is_screen_sharing.get() {
                                     view! {
-                                        span(class="status-pill screen-share-active", title="Транслирует экран") {
+                                        span(class="status-pill screen-share-active", title="Транслирует экран", aria-label="Транслирует экран") {
                                             ScreenShareIcon()
-                                            span { "Экран" }
                                         }
                                     }
                                 } else {
@@ -714,7 +692,6 @@ where
                     gilvave_core::ids::UserId::from(gilvave_core::uuid::Uuid::nil())
                 }),
                 username: user_profile.username.get_clone(),
-                avatar: user_profile.avatar.get_clone(),
                 is_muted: user_profile.is_muted.get(),
                 is_deafened: user_profile.is_deafened.get(),
                 is_speaking: voice_ctx.is_speaking.get(),
@@ -788,6 +765,52 @@ where
             .cloned()
     });
 
+    // Clear spotlight pin once a pinned participant turns off both camera and screen share.
+    let pinned_had_media = create_signal::<Option<gilvave_core::ids::UserId>>(None);
+    create_effect(move || {
+        let pinned_uid = voice_ctx.pinned_user_id.get();
+        let my_uid = user_profile.user_id.get();
+        let participants = all_participants.get_clone();
+        let local_cam = voice_ctx.is_camera_on.get();
+        let local_scr = voice_ctx.is_screen_sharing.get();
+
+        match pinned_uid {
+            Some(uid) => {
+                let has_media = if Some(uid) == my_uid {
+                    local_cam || local_scr
+                } else {
+                    participants
+                        .iter()
+                        .find(|p| p.user_id == uid)
+                        .is_some_and(|p| p.is_camera_on || p.is_screen_sharing)
+                };
+                if has_media {
+                    pinned_had_media.set(Some(uid));
+                } else if pinned_had_media.get_untracked() == Some(uid) {
+                    pinned_had_media.set(None);
+                    voice_ctx.pinned_user_id.set(None);
+                } else if pinned_had_media.get_untracked() != Some(uid) {
+                    pinned_had_media.set(None);
+                }
+            }
+            None => {
+                if pinned_had_media.get_untracked().is_some() {
+                    pinned_had_media.set(None);
+                }
+            }
+        }
+    });
+
+    create_effect(move || {
+        if let Some(selected_uid) = voice_ctx.selected_screen_user_id.get() {
+            let still_sharing = active_screen_sharers
+                .with(|sharers| sharers.iter().any(|(uid, _, _, _)| *uid == selected_uid));
+            if !still_sharing {
+                voice_ctx.selected_screen_user_id.set(None);
+            }
+        }
+    });
+
     let pinned_participant = create_memo(move || {
         if let Some(pinned_uid) = voice_ctx.pinned_user_id.get() {
             all_participants
@@ -824,20 +847,36 @@ where
     };
 
     let set_codec = move |codec: VideoCodecPreference| {
+        if !crate::voice::VoiceManager::supported_video_send_codecs().contains(&codec) {
+            return;
+        }
+        let previous = voice_ctx.video_codec_preference.get_untracked();
         voice_ctx.video_codec_preference.set(codec);
         is_codec_menu_open.set(false);
-        if let Some(storage) = web_sys::window()
-            .and_then(|w| w.local_storage().ok())
-            .flatten()
-        {
-            let val = match codec {
-                VideoCodecPreference::Vp8 => "VP8",
-                VideoCodecPreference::H264 => "H264",
-                VideoCodecPreference::Vp9 => "VP9",
-                VideoCodecPreference::Av1 => "AV1",
-            };
-            let _ = storage.set_item("gilvave_video_codec", val);
-        }
+        let save_codec = |c: VideoCodecPreference| {
+            if let Some(storage) = web_sys::window()
+                .and_then(|w| w.local_storage().ok())
+                .flatten()
+            {
+                let val = match c {
+                    VideoCodecPreference::Vp8 => "VP8",
+                    VideoCodecPreference::H264 => "H264",
+                    VideoCodecPreference::Vp9 => "VP9",
+                    VideoCodecPreference::Av1 => "AV1",
+                };
+                let _ = storage.set_item("gilvave_video_codec", val);
+            }
+        };
+        save_codec(codec);
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Err(err) = crate::voice::VoiceManager::update_active_video_codec(codec).await {
+                web_sys::console::error_1(
+                    &format!("[VoiceManager] Failed to switch active video codec: {err}").into(),
+                );
+                voice_ctx.video_codec_preference.set(previous);
+                save_codec(previous);
+            }
+        });
     };
 
     let on_screen_fullscreen = move |_| {
@@ -910,7 +949,6 @@ where
                     separator_above: idx == 0,
                     on_click: Rc::new(move || {
                         voice_ctx.selected_screen_user_id.set(Some(uid));
-                        voice_ctx.pinned_user_id.set(Some(uid));
                     }),
                 });
             }
@@ -966,10 +1004,7 @@ where
                                                                                                 ("active", is_active.into()).into(),
                                                                                             ]),
                                                                                             on:click=move |_| {
-                                                                                                sycamore::reactive::batch(|| {
-                                                                                                    voice_ctx.selected_screen_user_id.set(Some(uid));
-                                                                                                    voice_ctx.pinned_user_id.set(Some(uid));
-                                                                                                });
+                                                                                                voice_ctx.selected_screen_user_id.set(Some(uid));
                                                                                             },
                                                                                         ) {
                                                                                             (tab_label)
@@ -1215,66 +1250,76 @@ where
                     }
 
                     (if is_codec_menu_open.get() {
+                        let codec_options = [
+                            (
+                                VideoCodecPreference::Vp8,
+                                "VP8",
+                                "recommended",
+                                "Рекомендуется",
+                                "Высокая совместимость со всеми браузерами",
+                            ),
+                            (
+                                VideoCodecPreference::H264,
+                                "H.264",
+                                "hardware",
+                                "GPU Ускорение",
+                                "Минимальная нагрузка на процессор",
+                            ),
+                            (
+                                VideoCodecPreference::Vp9,
+                                "VP9",
+                                "hd",
+                                "HD Четкость",
+                                "Улучшенное сжатие для высокого разрешения",
+                            ),
+                            (
+                                VideoCodecPreference::Av1,
+                                "AV1",
+                                "modern",
+                                "Новейший",
+                                "Максимальная эффективность сжатия нового поколения",
+                            ),
+                        ];
+                        let supported_snapshot = crate::voice::VoiceManager::supported_video_send_codecs();
                         view! {
                             div(class="voice-codec-popover") {
                                 div(class="codec-popover-title") { "Видеокодек WebRTC" }
-                                div(class="codec-popover-desc") { "Кодек применяется при следующей публикации" }
+                                div(class="codec-popover-desc") { "Применяется сразу ко всем вашим трансляциям" }
 
-                                button(
-                                    class=classes(vec![
-                                        "codec-option".into(),
-                                        ("selected", (voice_ctx.video_codec_preference.get() == VideoCodecPreference::Vp8).into()).into(),
-                                    ]),
-                                    on:click=move |_| set_codec(VideoCodecPreference::Vp8),
-                                ) {
-                                    div(class="codec-option-header") {
-                                        span(class="codec-name") { "VP8" }
-                                        span(class="codec-tag recommended") { "Рекомендуется" }
-                                    }
-                                    span(class="codec-details") { "Высокая совместимость со всеми браузерами" }
-                                }
-
-                                button(
-                                    class=classes(vec![
-                                        "codec-option".into(),
-                                        ("selected", (voice_ctx.video_codec_preference.get() == VideoCodecPreference::H264).into()).into(),
-                                    ]),
-                                    on:click=move |_| set_codec(VideoCodecPreference::H264),
-                                ) {
-                                    div(class="codec-option-header") {
-                                        span(class="codec-name") { "H.264" }
-                                        span(class="codec-tag hardware") { "GPU Ускорение" }
-                                    }
-                                    span(class="codec-details") { "Минимальная нагрузка на процессор" }
-                                }
-
-                                button(
-                                    class=classes(vec![
-                                        "codec-option".into(),
-                                        ("selected", (voice_ctx.video_codec_preference.get() == VideoCodecPreference::Vp9).into()).into(),
-                                    ]),
-                                    on:click=move |_| set_codec(VideoCodecPreference::Vp9),
-                                ) {
-                                    div(class="codec-option-header") {
-                                        span(class="codec-name") { "VP9" }
-                                        span(class="codec-tag hd") { "HD Четкость" }
-                                    }
-                                    span(class="codec-details") { "Улучшенное сжатие для высокого разрешения" }
-                                }
-
-                                button(
-                                    class=classes(vec![
-                                        "codec-option".into(),
-                                        ("selected", (voice_ctx.video_codec_preference.get() == VideoCodecPreference::Av1).into()).into(),
-                                    ]),
-                                    on:click=move |_| set_codec(VideoCodecPreference::Av1),
-                                ) {
-                                    div(class="codec-option-header") {
-                                        span(class="codec-name") { "AV1" }
-                                        span(class="codec-tag modern") { "Новейший" }
-                                    }
-                                    span(class="codec-details") { "Максимальная эффективность сжатия нового поколения" }
-                                }
+                                (View::from(
+                                    codec_options
+                                        .into_iter()
+                                        .map(|(pref, name, tag_class, tag_label, details)| {
+                                            let is_supported = supported_snapshot.contains(&pref);
+                                            let effective_tag_class = if is_supported {
+                                                format!("codec-tag {tag_class}")
+                                            } else {
+                                                "codec-tag".to_string()
+                                            };
+                                            let effective_tag = if is_supported {
+                                                tag_label
+                                            } else {
+                                                "Не поддерживается"
+                                            };
+                                            view! {
+                                                button(
+                                                    class=classes(vec![
+                                                        "codec-option".into(),
+                                                        ("selected", (voice_ctx.video_codec_preference.get() == pref).into()).into(),
+                                                    ]),
+                                                    disabled=!is_supported,
+                                                    on:click=move |_| set_codec(pref),
+                                                ) {
+                                                    div(class="codec-option-header") {
+                                                        span(class="codec-name") { (name) }
+                                                        span(class=effective_tag_class) { (effective_tag) }
+                                                    }
+                                                    span(class="codec-details") { (details) }
+                                                }
+                                            }
+                                        })
+                                        .collect::<Vec<_>>(),
+                                ))
                             }
                         }
                     } else {
