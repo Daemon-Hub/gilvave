@@ -1,11 +1,23 @@
 package com.gilvave.client
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.View
+import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
@@ -13,16 +25,31 @@ class MainActivity : TauriActivity() {
   override val handleBackNavigation: Boolean = false
   private var mWebView: WebView? = null
   private lateinit var backCallback: OnBackPressedCallback
+  private var pendingWebPermissionRequest: PermissionRequest? = null
+  private var pendingNativeCameraCallback: ((Boolean) -> Unit)? = null
+  private var pendingScreenConsentCallback: ((Int, Intent?) -> Unit)? = null
+  private lateinit var screenCaptureLauncher: ActivityResultLauncher<Intent>
+  private lateinit var nativeMediaController: AndroidNativeMediaController
+
+  companion object {
+    private const val REQ_CODE_MEDIA_PERMISSIONS = 101
+    private const val REQ_CODE_NATIVE_CAMERA = 102
+  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
 
+    nativeMediaController = AndroidNativeMediaController(this)
+    screenCaptureLauncher = registerForActivityResult(
+      ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+      val cb = pendingScreenConsentCallback
+      pendingScreenConsentCallback = null
+      cb?.invoke(result.resultCode, result.data)
+    }
+
     window.statusBarColor = Color.parseColor("#0a0e1a")
     window.navigationBarColor = Color.parseColor("#0a0e1a")
-
-    if (androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-      androidx.core.app.ActivityCompat.requestPermissions(this, arrayOf(android.Manifest.permission.RECORD_AUDIO), 101)
-    }
 
     val content = findViewById<View>(android.R.id.content)
     ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
@@ -56,22 +83,184 @@ class MainActivity : TauriActivity() {
     onBackPressedDispatcher.addCallback(this, backCallback)
   }
 
+  fun isTrustedWebViewPage(): Boolean {
+    val rawUrl = mWebView?.url ?: return false
+    return try {
+      isTrustedOrigin(Uri.parse(rawUrl))
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  fun getActivityWebView(): WebView? = mWebView
+
+  fun ensureCameraPermission(callback: (Boolean) -> Unit) {
+    if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+      callback(true)
+      return
+    }
+    pendingNativeCameraCallback?.invoke(false)
+    pendingNativeCameraCallback = callback
+    ActivityCompat.requestPermissions(
+      this,
+      arrayOf(Manifest.permission.CAMERA),
+      REQ_CODE_NATIVE_CAMERA
+    )
+  }
+
+  fun requestScreenCaptureConsent(intent: Intent, callback: (Int, Intent?) -> Unit) {
+    pendingScreenConsentCallback?.invoke(RESULT_CANCELED, null)
+    pendingScreenConsentCallback = callback
+    screenCaptureLauncher.launch(intent)
+  }
+
+  private fun isTrustedOrigin(origin: Uri?): Boolean {
+    if (origin == null) return false
+    val scheme = origin.scheme?.lowercase() ?: return false
+    val host = origin.host?.lowercase() ?: ""
+    return scheme == "tauri" ||
+      ((scheme == "https" || scheme == "http") && host == "tauri.localhost") ||
+      (scheme == "https" && (host == "127.0.0.1" || host == "localhost")) ||
+      (BuildConfig.DEBUG && scheme == "http" && (host == "127.0.0.1" || host == "localhost"))
+  }
+
+  override fun onRequestPermissionsResult(
+    requestCode: Int,
+    permissions: Array<out String>,
+    grantResults: IntArray
+  ) {
+    super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    if (requestCode == REQ_CODE_NATIVE_CAMERA) {
+      val cb = pendingNativeCameraCallback ?: return
+      pendingNativeCameraCallback = null
+      val granted = ContextCompat.checkSelfPermission(
+        this,
+        Manifest.permission.CAMERA
+      ) == PackageManager.PERMISSION_GRANTED
+      cb(granted)
+      return
+    }
+    if (requestCode != REQ_CODE_MEDIA_PERMISSIONS) return
+
+    val pending = pendingWebPermissionRequest ?: return
+    pendingWebPermissionRequest = null
+
+    val grantedResources = mutableListOf<String>()
+    for (resource in pending.resources) {
+      when (resource) {
+        PermissionRequest.RESOURCE_AUDIO_CAPTURE -> {
+          if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            grantedResources.add(resource)
+          }
+        }
+        PermissionRequest.RESOURCE_VIDEO_CAPTURE -> {
+          if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            grantedResources.add(resource)
+          }
+        }
+      }
+    }
+
+    if (grantedResources.isNotEmpty()) {
+      pending.grant(grantedResources.toTypedArray())
+    } else {
+      pending.deny()
+    }
+  }
+
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     mWebView = webView
-    WebView.setWebContentsDebuggingEnabled(true)
-    webView.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+    webView.addJavascriptInterface(nativeMediaController.jsBridge, "__GILVAVE_ANDROID_MEDIA__")
 
-    // Grant WebRTC microphone permissions in Android WebView
-    webView.webChromeClient = object : android.webkit.WebChromeClient() {
-      override fun onPermissionRequest(request: android.webkit.PermissionRequest) {
-        request.grant(request.resources)
+    if (BuildConfig.DEBUG) {
+      WebView.setWebContentsDebuggingEnabled(true)
+      webView.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+    } else {
+      WebView.setWebContentsDebuggingEnabled(false)
+      webView.settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+    }
+
+    // Wrap the existing Wry WebChromeClient instead of replacing it so file pickers and fullscreen keep working.
+    val baseClient = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      webView.webChromeClient
+    } else {
+      null
+    }
+
+    webView.webChromeClient = object : WebChromeClient() {
+      override fun onPermissionRequest(request: PermissionRequest) {
+        if (!isTrustedOrigin(request.origin)) {
+          request.deny()
+          return
+        }
+
+        val missingAndroidPermissions = mutableListOf<String>()
+        val allowedResources = mutableListOf<String>()
+        for (resource in request.resources) {
+          when (resource) {
+            PermissionRequest.RESOURCE_AUDIO_CAPTURE -> {
+              allowedResources.add(resource)
+              if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                missingAndroidPermissions.add(Manifest.permission.RECORD_AUDIO)
+              }
+            }
+            PermissionRequest.RESOURCE_VIDEO_CAPTURE -> {
+              allowedResources.add(resource)
+              if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                missingAndroidPermissions.add(Manifest.permission.CAMERA)
+              }
+            }
+          }
+        }
+
+        if (allowedResources.isEmpty()) {
+          request.deny()
+          return
+        }
+
+        if (missingAndroidPermissions.isEmpty()) {
+          request.grant(allowedResources.toTypedArray())
+        } else {
+          pendingWebPermissionRequest?.deny()
+          pendingWebPermissionRequest = request
+          ActivityCompat.requestPermissions(
+            this@MainActivity,
+            missingAndroidPermissions.toTypedArray(),
+            REQ_CODE_MEDIA_PERMISSIONS
+          )
+        }
+      }
+
+      override fun onShowFileChooser(
+        webView: WebView?,
+        filePathCallback: ValueCallback<Array<Uri>>?,
+        fileChooserParams: FileChooserParams?
+      ): Boolean {
+        return baseClient?.onShowFileChooser(webView, filePathCallback, fileChooserParams)
+          ?: super.onShowFileChooser(webView, filePathCallback, fileChooserParams)
+      }
+
+      override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+        if (baseClient != null) {
+          baseClient.onShowCustomView(view, callback)
+        } else {
+          super.onShowCustomView(view, callback)
+        }
+      }
+
+      override fun onHideCustomView() {
+        if (baseClient != null) {
+          baseClient.onHideCustomView()
+        } else {
+          super.onHideCustomView()
+        }
       }
     }
 
     try {
-      val packageInfo = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-        packageManager.getPackageInfo(packageName, android.content.pm.PackageManager.PackageInfoFlags.of(0))
+      val packageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
       } else {
         @Suppress("DEPRECATION")
         packageManager.getPackageInfo(packageName, 0)
@@ -83,5 +272,12 @@ class MainActivity : TauriActivity() {
         prefs.edit().putLong("last_update_time", packageInfo.lastUpdateTime).apply()
       }
     } catch (_: Exception) {}
+  }
+
+  override fun onDestroy() {
+    if (::nativeMediaController.isInitialized) {
+      nativeMediaController.releaseAll()
+    }
+    super.onDestroy()
   }
 }

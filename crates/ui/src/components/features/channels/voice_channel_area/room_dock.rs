@@ -1,20 +1,39 @@
 //! Connected voice channel room stage with participant cards, screen share theater, adaptive grid, and floating dock controls.
 
 use crate::components::{
-    common::{ServerContext, UserProfileContext, VoiceContext, classes, resolve_user_avatar},
+    common::{
+        ServerContext, UiModalContext, UserProfileContext, VoiceConnectionStatus, VoiceContext,
+        classes, resolve_user_avatar,
+    },
     ui::{
-        context_menu::{ContextMenuContext, ContextMenuItem},
+        context_menu::{ContextMenuContext, ContextMenuItem, show_toast},
         icons::{
             FullscreenIcon, GearIcon, HeadphonesIcon, HeadphonesOffIcon, MicIcon, MicOffIcon,
             PhoneOffIcon, PinIcon, ScreenShareIcon, ScreenShareOffIcon, VideoIcon, VideoOffIcon,
         },
     },
 };
-use gilvave_core::dto::voice::{VideoCodecPreference, VoiceParticipantView};
+use gilvave_core::dto::voice::{
+    CameraDeviceInfo, CameraFacing, VideoFpsPreset, VideoResolutionPreset, VideoStreamQuality,
+    VoiceParticipantView, VoiceVideoTrackKind,
+};
 use std::rc::Rc;
 use sycamore::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
+
+#[component]
+fn FlipCameraIcon() -> View {
+    view! {
+        svg(viewBox="0 0 24 24", fill="none", stroke="currentColor", stroke-width="2", stroke-linecap="round", stroke-linejoin="round") {
+            path(d="M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5")
+            path(d="M13 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5")
+            circle(cx="12", cy="12", r="3")
+            path(d="m18 22-3-3 3-3")
+            path(d="m6 2 3 3-3 3")
+        }
+    }
+}
 
 #[component(inline_props)]
 fn StreamVolumeIcon(is_muted: bool) -> View {
@@ -424,6 +443,21 @@ fn ParticipantCard(
         }
     });
 
+    let is_mirrored_local = create_memo(move || {
+        if !is_me {
+            return false;
+        }
+        let sel_id = voice_ctx.selected_camera_id.get_clone();
+        let facing = voice_ctx.available_cameras.with(|cams| {
+            sel_id
+                .as_ref()
+                .and_then(|id| cams.iter().find(|c| &c.id == id))
+                .or_else(|| cams.first())
+                .map(|c| c.facing)
+        });
+        facing != Some(CameraFacing::Back)
+    });
+
     let has_video = create_memo(move || {
         if is_me {
             is_camera_on.get() && cam_stream.get_clone().is_some()
@@ -436,7 +470,7 @@ fn ParticipantCard(
     let initial_sig = create_signal(initial);
     let username_sig = create_signal(username);
 
-    let on_card_click = move |_| {
+    let on_card_activate = move || {
         if is_filmstrip {
             let sharing = is_screen_sharing.get_untracked();
             if sharing {
@@ -444,6 +478,17 @@ fn ParticipantCard(
             } else {
                 voice_ctx.pinned_user_id.set(Some(user_id));
             }
+        }
+    };
+
+    let on_card_click = move |_| {
+        on_card_activate();
+    };
+
+    let on_card_keydown = move |e: web_sys::KeyboardEvent| {
+        if is_filmstrip && (e.key() == "Enter" || e.key() == " ") {
+            e.prevent_default();
+            on_card_activate();
         }
     };
 
@@ -474,6 +519,15 @@ fn ParticipantCard(
     view! {
         div(
             r#ref=card_ref,
+            tabindex=if is_filmstrip { "0" } else { "-1" },
+            role=if is_filmstrip { "button" } else { "group" },
+            aria-label=move || {
+                if is_filmstrip {
+                    format!("Закрепить участника {}", username_sig.get_clone())
+                } else {
+                    username_sig.get_clone()
+                }
+            },
             class=classes(vec![
                 "voice-participant-card".into(),
                 ("has-video", has_video.into()).into(),
@@ -483,6 +537,7 @@ fn ParticipantCard(
                 ("is-pinned", is_pinned.into()).into(),
             ]),
             on:click=on_card_click,
+            on:keydown=on_card_keydown,
         ) {
             // Top-right action overlay (Pin & Fullscreen buttons)
             div(class="tile-actions-overlay") {
@@ -515,9 +570,10 @@ fn ParticipantCard(
             // Video Stream or Avatar View (fully reactive dynamic closure)
             (move || {
                 if has_video.get() && let Some(stream) = cam_stream.get_clone() {
+                    let mirror_video = is_mirrored_local.get();
                     view! {
                         div(class="participant-video-container") {
-                            VideoTile(stream=stream, is_mirrored=is_me)
+                            VideoTile(stream=stream, is_mirrored=mirror_video)
                         }
                         div(class="tile-info-bar") {
                             div(class="tile-info-user") {
@@ -677,10 +733,62 @@ where
 {
     let user_profile = use_context::<UserProfileContext>();
     let voice_ctx = use_context::<VoiceContext>();
+    let modal_ctx = use_context::<UiModalContext>();
     let context_menu = use_context::<ContextMenuContext>();
     let screen_stage_ref = create_node_ref();
+    let quality_popover_ref = create_node_ref();
 
     let is_codec_menu_open = create_signal(false);
+    let settings_tab = create_signal(VoiceVideoTrackKind::Screen);
+    let can_screen_share =
+        crate::utils::is_tauri() || crate::voice::native_bridge::supports_web_display_media();
+    let is_reconnecting = create_memo(move || {
+        voice_ctx.connection_status.get() == VoiceConnectionStatus::Reconnecting
+    });
+
+    create_effect(move || {
+        if !is_codec_menu_open.get() {
+            return;
+        }
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let on_keydown =
+            Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(move |e: web_sys::KeyboardEvent| {
+                if e.key() == "Escape" {
+                    wasm_bindgen_futures::spawn_local(async move {
+                        is_codec_menu_open.set(false);
+                    });
+                }
+            });
+        let on_mousedown =
+            Closure::<dyn Fn(web_sys::MouseEvent)>::new(move |e: web_sys::MouseEvent| {
+                let clicked_inside = quality_popover_ref
+                    .try_get()
+                    .and_then(|node| node.dyn_into::<web_sys::Node>().ok())
+                    .zip(e.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok()))
+                    .is_some_and(|(wrapper, target)| wrapper.contains(Some(&target)));
+                if !clicked_inside {
+                    wasm_bindgen_futures::spawn_local(async move {
+                        is_codec_menu_open.set(false);
+                    });
+                }
+            });
+        let _ =
+            window.add_event_listener_with_callback("keydown", on_keydown.as_ref().unchecked_ref());
+        let _ = window
+            .add_event_listener_with_callback("mousedown", on_mousedown.as_ref().unchecked_ref());
+        on_cleanup(move || {
+            let _ = window.remove_event_listener_with_callback(
+                "keydown",
+                on_keydown.as_ref().unchecked_ref(),
+            );
+            let _ = window.remove_event_listener_with_callback(
+                "mousedown",
+                on_mousedown.as_ref().unchecked_ref(),
+            );
+        });
+    });
 
     let all_participants = create_memo(move || {
         let list = voice_ctx.participants.get_clone();
@@ -697,6 +805,8 @@ where
                 is_speaking: voice_ctx.is_speaking.get(),
                 is_camera_on: voice_ctx.is_camera_on.get(),
                 is_screen_sharing: voice_ctx.is_screen_sharing.get(),
+                camera_quality: None,
+                screen_quality: None,
             }]
         }
     });
@@ -843,38 +953,22 @@ where
     });
 
     let toggle_codec_menu = move |_| {
-        is_codec_menu_open.update(|open| *open = !*open);
+        let will_open = !is_codec_menu_open.get_untracked();
+        is_codec_menu_open.set(will_open);
+        if will_open {
+            wasm_bindgen_futures::spawn_local(async move {
+                crate::voice::VoiceManager::refresh_cameras(voice_ctx).await;
+            });
+        }
     };
 
-    let set_codec = move |codec: VideoCodecPreference| {
-        if !crate::voice::VoiceManager::supported_video_send_codecs().contains(&codec) {
-            return;
-        }
-        let previous = voice_ctx.video_codec_preference.get_untracked();
-        voice_ctx.video_codec_preference.set(codec);
-        is_codec_menu_open.set(false);
-        let save_codec = |c: VideoCodecPreference| {
-            if let Some(storage) = web_sys::window()
-                .and_then(|w| w.local_storage().ok())
-                .flatten()
-            {
-                let val = match c {
-                    VideoCodecPreference::Vp8 => "VP8",
-                    VideoCodecPreference::H264 => "H264",
-                    VideoCodecPreference::Vp9 => "VP9",
-                    VideoCodecPreference::Av1 => "AV1",
-                };
-                let _ = storage.set_item("gilvave_video_codec", val);
-            }
-        };
-        save_codec(codec);
+    let on_cycle_camera = move |_| {
         wasm_bindgen_futures::spawn_local(async move {
-            if let Err(err) = crate::voice::VoiceManager::update_active_video_codec(codec).await {
+            if let Err(err) = crate::voice::VoiceManager::cycle_camera(voice_ctx).await {
                 web_sys::console::error_1(
-                    &format!("[VoiceManager] Failed to switch active video codec: {err}").into(),
+                    &format!("[VoiceManager] Failed to cycle camera: {err}").into(),
                 );
-                voice_ctx.video_codec_preference.set(previous);
-                save_codec(previous);
+                show_toast(&modal_ctx, true, "Не удалось переключить камеру.".into());
             }
         });
     };
@@ -957,10 +1051,67 @@ where
         context_menu.show(e.client_x(), e.client_y(), items);
     };
 
+    let active_screen_quality = create_memo(move || {
+        let (sharer_id, _, _, is_local) = screen_sharer.get_clone()?;
+        if is_local {
+            Some(voice_ctx.screen_quality.get())
+        } else {
+            voice_ctx.participants.with(|list| {
+                list.iter()
+                    .find(|p| p.user_id == sharer_id)
+                    .and_then(|p| p.screen_quality)
+            })
+        }
+    });
+
+    let apply_stream_quality = move |tab: VoiceVideoTrackKind,
+                                     resolution: VideoResolutionPreset,
+                                     fps: VideoFpsPreset| {
+        let effective_fps = if resolution == VideoResolutionPreset::P480 {
+            VideoFpsPreset::Fps30
+        } else {
+            fps
+        };
+        let next_quality = VideoStreamQuality {
+            resolution,
+            fps: effective_fps,
+            max_bitrate_bps: VideoStreamQuality::recommended_bitrate_bps(
+                tab,
+                resolution,
+                effective_fps,
+            ),
+        };
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Err(err) =
+                crate::voice::VoiceManager::set_stream_quality(voice_ctx, tab, next_quality).await
+            {
+                web_sys::console::error_1(
+                    &format!("[VoiceManager] Failed to update stream quality: {err}").into(),
+                );
+                show_toast(
+                    &modal_ctx,
+                    true,
+                    "Не удалось переключить качество трансляции.".into(),
+                );
+            }
+        });
+    };
+
     let has_screen_share = create_selector(move || screen_sharer.with(|s| s.is_some()));
 
     view! {
         div(class="voice-connected-room") {
+            (if is_reconnecting.get() {
+                view! {
+                    div(class="voice-reconnecting-banner", role="status", aria-live="polite") {
+                        span(class="voice-reconnecting-dot") {}
+                        span { "Переподключение к голосовому серверу..." }
+                    }
+                }
+            } else {
+                view! {}
+            })
+
             div(class="voice-stage-viewport") {
                 (move || {
                     if has_screen_share.get() {
@@ -975,12 +1126,50 @@ where
                                         div(class="screen-share-info") {
                                             ScreenShareIcon()
                                             (move || {
-                                                if let Some((sharer_id, sharer_name, _, _)) =
+                                                if let Some((sharer_id, _, _, is_local)) =
                                                     screen_sharer.get_clone()
                                                 {
+                                                    let sharer_name = screen_sharer
+                                                        .get_clone()
+                                                        .map(|(_, name, _, _)| name)
+                                                        .unwrap_or_default();
+                                                    let quality_opt = active_screen_quality.get();
                                                     view! {
                                                         span(class="sharer-name") { (format!("{sharer_name} транслирует экран")) }
                                                         span(class="live-badge") { "В ЭФИРЕ" }
+                                                        (if is_local {
+                                                            let q_label = if voice_ctx.is_switching_quality.get() {
+                                                                "Применение...".to_string()
+                                                            } else if let Some(q) = quality_opt {
+                                                                format!("{} • {} FPS", q.resolution.label(), q.fps.as_u16())
+                                                            } else {
+                                                                "Настройки качества".to_string()
+                                                            };
+                                                            view! {
+                                                                button(
+                                                                    r#type="button",
+                                                                    class="stream-quality-badge interactive",
+                                                                    title="Изменить качество трансляции",
+                                                                    on:click=move |_| {
+                                                                        settings_tab.set(VoiceVideoTrackKind::Screen);
+                                                                        is_codec_menu_open.update(|open| *open = !*open);
+                                                                    },
+                                                                ) {
+                                                                    (q_label)
+                                                                }
+                                                            }
+                                                        } else if let Some(q) = quality_opt {
+                                                            let q_label = format!(
+                                                                "{} • {} FPS",
+                                                                q.resolution.label(),
+                                                                q.fps.as_u16()
+                                                            );
+                                                            view! {
+                                                                span(class="stream-quality-badge") { (q_label) }
+                                                            }
+                                                        } else {
+                                                            view! {}
+                                                        })
                                                         (move || {
                                                             if active_screen_sharers.with(|s| s.len() > 1) {
                                                                 view! {
@@ -1141,12 +1330,13 @@ where
             // Bottom Controls Floating Dock
             div(class="voice-dock-controls") {
                 button(
+                    r#type="button",
                     class=classes(vec![
                         "voice-control-btn".into(),
                         ("off", user_profile.is_muted.into()).into(),
                     ]),
                     on:click=on_toggle_mic,
-                    title=if user_profile.is_muted.get() { "Включить микрофон" } else { "Выключить микрофон" },
+                    title=move || if user_profile.is_muted.get() { "Включить микрофон" } else { "Выключить микрофон" },
                 ) {
                     (if user_profile.is_muted.get() {
                         view! { MicOffIcon() }
@@ -1163,12 +1353,13 @@ where
                 }
 
                 button(
+                    r#type="button",
                     class=classes(vec![
                         "voice-control-btn".into(),
                         ("off", user_profile.is_deafened.into()).into(),
                     ]),
                     on:click=on_toggle_deafen,
-                    title=if user_profile.is_deafened.get() { "Включить звук" } else { "Выключить звук" },
+                    title=move || if user_profile.is_deafened.get() { "Включить звук" } else { "Выключить звук" },
                 ) {
                     (if user_profile.is_deafened.get() {
                         view! { HeadphonesOffIcon() }
@@ -1186,12 +1377,13 @@ where
 
                 // Camera Toggle
                 button(
+                    r#type="button",
                     class=classes(vec![
                         "voice-control-btn".into(),
                         ("active", voice_ctx.is_camera_on.into()).into(),
                     ]),
                     on:click=on_toggle_camera,
-                    title=if voice_ctx.is_camera_on.get() { "Выключить камеру" } else { "Включить камеру" },
+                    title=move || if voice_ctx.is_camera_on.get() { "Выключить камеру" } else { "Включить камеру" },
                 ) {
                     (if voice_ctx.is_camera_on.get() {
                         view! { VideoIcon() }
@@ -1207,119 +1399,311 @@ where
                     }
                 }
 
-                // Screen Share Toggle
-                button(
-                    class=classes(vec![
-                        "voice-control-btn".into(),
-                        ("active", voice_ctx.is_screen_sharing.into()).into(),
-                    ]),
-                    on:click=on_toggle_screen,
-                    on:contextmenu=open_stream_context_menu,
-                    title=if voice_ctx.is_screen_sharing.get() {
-                        "Остановить демонстрацию (ПКМ: звук системы)"
-                    } else {
-                        "Демонстрация экрана (ПКМ: звук системы)"
-                    },
-                ) {
-                    (if voice_ctx.is_screen_sharing.get() {
-                        view! { ScreenShareIcon() }
-                    } else {
-                        view! { ScreenShareOffIcon() }
-                    })
-                    span {
-                        (if voice_ctx.is_screen_sharing.get() {
-                            "Экран вкл."
-                        } else {
-                            "Экран"
-                        })
+                (if voice_ctx.is_camera_on.get() && voice_ctx.available_cameras.with(|c| c.len() >= 2) {
+                    view! {
+                        button(
+                            r#type="button",
+                            class="voice-control-btn camera-flip-btn",
+                            on:click=on_cycle_camera,
+                            title="Переключить камеру",
+                            aria-label="Переключить камеру",
+                        ) {
+                            FlipCameraIcon()
+                            span { "Ракурс" }
+                        }
                     }
-                }
+                } else {
+                    view! {}
+                })
 
-                // Dynamic Codec Selector Popover
-                div(class="voice-codec-selector-wrapper") {
+                (if can_screen_share {
+                    view! {
+                        button(
+                            r#type="button",
+                            class=classes(vec![
+                                "voice-control-btn".into(),
+                                ("active", voice_ctx.is_screen_sharing.into()).into(),
+                            ]),
+                            on:click=on_toggle_screen,
+                            on:contextmenu=open_stream_context_menu,
+                            title=move || if voice_ctx.is_screen_sharing.get() {
+                                "Остановить демонстрацию (ПКМ: звук системы)"
+                            } else {
+                                "Демонстрация экрана (ПКМ: звук системы)"
+                            },
+                        ) {
+                            (if voice_ctx.is_screen_sharing.get() {
+                                view! { ScreenShareIcon() }
+                            } else {
+                                view! { ScreenShareOffIcon() }
+                            })
+                            span {
+                                (if voice_ctx.is_screen_sharing.get() {
+                                    "Экран вкл."
+                                } else {
+                                    "Экран"
+                                })
+                            }
+                        }
+                    }
+                } else {
+                    view! {}
+                })
+
+                // Stream Quality Selector Popover
+                div(class="voice-codec-selector-wrapper", r#ref=quality_popover_ref) {
                     button(
+                        r#type="button",
                         class=classes(vec![
                             "voice-control-btn codec-btn".into(),
                             ("active", is_codec_menu_open.into()).into(),
                         ]),
                         on:click=toggle_codec_menu,
-                        title="Выбрать видеокодек для трансляций",
+                        title="Настроить разрешение и частоту кадров",
                     ) {
                         GearIcon()
-                        span { (voice_ctx.video_codec_preference.get().short_name()) }
+                        span {
+                            (if voice_ctx.is_screen_sharing.get() {
+                                let q = voice_ctx.screen_quality.get();
+                                format!("{} {}", q.resolution.label(), q.fps.as_u16())
+                            } else {
+                                "Качество".to_string()
+                            })
+                        }
                     }
 
                     (if is_codec_menu_open.get() {
-                        let codec_options = [
-                            (
-                                VideoCodecPreference::Vp8,
-                                "VP8",
-                                "recommended",
-                                "Рекомендуется",
-                                "Высокая совместимость со всеми браузерами",
-                            ),
-                            (
-                                VideoCodecPreference::H264,
-                                "H.264",
-                                "hardware",
-                                "GPU Ускорение",
-                                "Минимальная нагрузка на процессор",
-                            ),
-                            (
-                                VideoCodecPreference::Vp9,
-                                "VP9",
-                                "hd",
-                                "HD Четкость",
-                                "Улучшенное сжатие для высокого разрешения",
-                            ),
-                            (
-                                VideoCodecPreference::Av1,
-                                "AV1",
-                                "modern",
-                                "Новейший",
-                                "Максимальная эффективность сжатия нового поколения",
-                            ),
-                        ];
-                        let supported_snapshot = crate::voice::VoiceManager::supported_video_send_codecs();
-                        view! {
-                            div(class="voice-codec-popover") {
-                                div(class="codec-popover-title") { "Видеокодек WebRTC" }
-                                div(class="codec-popover-desc") { "Применяется сразу ко всем вашим трансляциям" }
+                        let active_tab = settings_tab.get();
+                        let current_quality = match active_tab {
+                            VoiceVideoTrackKind::Screen => voice_ctx.screen_quality.get(),
+                            VoiceVideoTrackKind::Camera => voice_ctx.camera_quality.get(),
+                        };
+                        let cameras = voice_ctx.available_cameras.get_clone();
+                        let selected_cam_id = voice_ctx.selected_camera_id.get_clone();
+                        let active_cam_caps = voice_ctx.active_camera_capabilities.get();
+                        let active_cam_info: Option<CameraDeviceInfo> = selected_cam_id
+                            .as_ref()
+                            .and_then(|id| cameras.iter().find(|c| &c.id == id).cloned())
+                            .or_else(|| cameras.first().cloned())
+                            .map(|mut cam| {
+                                if let Some((w, h, fps)) = active_cam_caps {
+                                    if w > 0 && h > 0 {
+                                        cam.max_width = Some(w);
+                                        cam.max_height = Some(h);
+                                    }
+                                    if fps > 0 {
+                                        cam.max_fps = Some(fps);
+                                    }
+                                }
+                                cam
+                            });
 
-                                (View::from(
-                                    codec_options
-                                        .into_iter()
-                                        .map(|(pref, name, tag_class, tag_label, details)| {
-                                            let is_supported = supported_snapshot.contains(&pref);
-                                            let effective_tag_class = if is_supported {
-                                                format!("codec-tag {tag_class}")
-                                            } else {
-                                                "codec-tag".to_string()
-                                            };
-                                            let effective_tag = if is_supported {
-                                                tag_label
-                                            } else {
-                                                "Не поддерживается"
-                                            };
-                                            view! {
-                                                button(
-                                                    class=classes(vec![
-                                                        "codec-option".into(),
-                                                        ("selected", (voice_ctx.video_codec_preference.get() == pref).into()).into(),
-                                                    ]),
-                                                    disabled=!is_supported,
-                                                    on:click=move |_| set_codec(pref),
-                                                ) {
-                                                    div(class="codec-option-header") {
-                                                        span(class="codec-name") { (name) }
-                                                        span(class=effective_tag_class) { (effective_tag) }
-                                                    }
-                                                    span(class="codec-details") { (details) }
-                                                }
-                                            }
-                                        })
-                                        .collect::<Vec<_>>(),
-                                ))
+                        let res_options: Vec<VideoResolutionPreset> = match active_tab {
+                            VoiceVideoTrackKind::Screen => vec![
+                                VideoResolutionPreset::P480,
+                                VideoResolutionPreset::P720,
+                                VideoResolutionPreset::P1080,
+                                VideoResolutionPreset::P1440,
+                                VideoResolutionPreset::Source,
+                            ],
+                            VoiceVideoTrackKind::Camera => active_cam_info.as_ref().map_or_else(
+                                || {
+                                    vec![
+                                        VideoResolutionPreset::P480,
+                                        VideoResolutionPreset::P720,
+                                        VideoResolutionPreset::P1080,
+                                    ]
+                                },
+                                CameraDeviceInfo::available_camera_resolutions,
+                            ),
+                        };
+                        let res_buttons = View::from(
+                            res_options
+                                .into_iter()
+                                .map(|res| {
+                                    let unsupported = active_tab == VoiceVideoTrackKind::Camera
+                                        && active_cam_info
+                                            .as_ref()
+                                            .is_some_and(|c| !c.supports_resolution(res));
+                                    let is_selected = current_quality.resolution == res && !unsupported;
+                                    let label = res.label();
+                                    let target_fps = current_quality.fps;
+                                    let tip = if unsupported {
+                                        "Не поддерживается выбранной камерой"
+                                    } else {
+                                        label
+                                    };
+                                    view! {
+                                        button(
+                                            r#type="button",
+                                            class=classes(vec![
+                                                "quality-preset-btn".into(),
+                                                ("selected", is_selected.into()).into(),
+                                            ]),
+                                            disabled=unsupported,
+                                            title=tip,
+                                            on:click=move |_| apply_stream_quality(active_tab, res, target_fps),
+                                        ) { (label) }
+                                    }
+                                })
+                                .collect::<Vec<_>>(),
+                        );
+
+                        let is_480p = current_quality.resolution == VideoResolutionPreset::P480;
+                        let fps_buttons = View::from(
+                            [VideoFpsPreset::Fps30, VideoFpsPreset::Fps60]
+                                .into_iter()
+                                .map(|fps| {
+                                    let cam_blocks_fps = active_tab == VoiceVideoTrackKind::Camera
+                                        && active_cam_info.as_ref().is_some_and(|c| {
+                                            !c.supports_fps(current_quality.resolution, fps)
+                                        });
+                                    let disabled =
+                                        (is_480p && fps == VideoFpsPreset::Fps60) || cam_blocks_fps;
+                                    let is_selected = current_quality.fps == fps && !disabled;
+                                    let label = format!("{} FPS", fps.as_u16());
+                                    let target_res = current_quality.resolution;
+                                    let tip = if disabled {
+                                        "Не поддерживается камерой или режимом 480p"
+                                    } else {
+                                        "Частота кадров"
+                                    };
+                                    view! {
+                                        button(
+                                            r#type="button",
+                                            class=classes(vec![
+                                                "quality-preset-btn fps".into(),
+                                                ("selected", is_selected.into()).into(),
+                                            ]),
+                                            disabled=disabled,
+                                            title=tip,
+                                            on:click=move |_| apply_stream_quality(active_tab, target_res, fps),
+                                        ) { (label) }
+                                    }
+                                })
+                                .collect::<Vec<_>>(),
+                        );
+
+                        let camera_picker_view = if active_tab == VoiceVideoTrackKind::Camera
+                            && cameras.len() >= 2
+                        {
+                            let active_id_for_list = active_cam_info
+                                .as_ref()
+                                .map(|c| c.id.clone())
+                                .unwrap_or_default();
+                            let cam_btns = View::from(
+                                cameras
+                                    .into_iter()
+                                    .map(|cam| {
+                                        let cam_id = cam.id.clone();
+                                        let is_selected = cam_id == active_id_for_list;
+                                        let label = if cam.label.trim().is_empty() {
+                                            cam.facing.label_ru().to_string()
+                                        } else {
+                                            cam.label
+                                        };
+                                        view! {
+                                            button(
+                                                r#type="button",
+                                                class=classes(vec![
+                                                    "quality-camera-btn".into(),
+                                                    ("selected", is_selected.into()).into(),
+                                                ]),
+                                                on:click=move |_| {
+                                                    let cid = cam_id.clone();
+                                                    wasm_bindgen_futures::spawn_local(async move {
+                                                        if let Err(err) = crate::voice::VoiceManager::switch_camera(voice_ctx, cid).await {
+                                                            web_sys::console::error_1(
+                                                                &format!("[VoiceManager] Failed to select camera: {err}").into(),
+                                                            );
+                                                            show_toast(&modal_ctx, true, "Не удалось выбрать камеру.".into());
+                                                        }
+                                                    });
+                                                },
+                                            ) { (label) }
+                                        }
+                                    })
+                                    .collect::<Vec<_>>(),
+                            );
+                            view! {
+                                div(class="quality-camera-picker", role="group", aria-label="Выбор камеры") {
+                                    (cam_btns)
+                                }
+                            }
+                        } else {
+                            view! {}
+                        };
+
+                        let bitrate_mbps = format!(
+                            "{:.1} Мбит/с",
+                            f64::from(current_quality.max_bitrate_bps) / 1_000_000.0
+                        );
+                        let auto_codec_name = crate::voice::VoiceManager::choose_optimal_video_codec(
+                            current_quality,
+                            &crate::voice::VoiceManager::supported_video_send_codecs(),
+                        )
+                        .short_name();
+                        let actual_stats = match active_tab {
+                            VoiceVideoTrackKind::Screen => voice_ctx.actual_screen_stats.get(),
+                            VoiceVideoTrackKind::Camera => voice_ctx.actual_camera_stats.get(),
+                        };
+                        let telemetry_text = if voice_ctx.is_switching_quality.get() {
+                            "Применение режима...".to_string()
+                        } else if let Some((w, h, fps)) = actual_stats {
+                            format!("Цель {bitrate_mbps} • Факт {w}x{h} {fps} FPS • {auto_codec_name}")
+                        } else if active_tab == VoiceVideoTrackKind::Camera
+                            && let Some(ref cam) = active_cam_info
+                            && let (Some(mw), Some(mh)) = (cam.max_width, cam.max_height)
+                        {
+                            let fps_str = cam
+                                .max_fps
+                                .map_or_else(String::new, |f| format!(" {f} FPS"));
+                            format!("Макс. камеры {mw}x{mh}{fps_str} • {auto_codec_name}")
+                        } else {
+                            format!("Цель {bitrate_mbps} • Авто-кодек {auto_codec_name}")
+                        };
+
+                        view! {
+                            div(
+                                class="voice-codec-popover",
+                                role="dialog",
+                                aria-label="Настройки разрешения и частоты кадров",
+                            ) {
+                                div(class="codec-popover-title") { "Качество трансляции" }
+                                div(class="quality-target-tabs", role="tablist", aria-label="Источник видео") {
+                                    button(
+                                        r#type="button",
+                                        role="tab",
+                                        aria-selected=if active_tab == VoiceVideoTrackKind::Screen { "true" } else { "false" },
+                                        class=classes(vec![
+                                            "quality-tab-btn".into(),
+                                            ("active", (active_tab == VoiceVideoTrackKind::Screen).into()).into(),
+                                        ]),
+                                        on:click=move |_| settings_tab.set(VoiceVideoTrackKind::Screen),
+                                    ) { "Экран" }
+                                    button(
+                                        r#type="button",
+                                        role="tab",
+                                        aria-selected=if active_tab == VoiceVideoTrackKind::Camera { "true" } else { "false" },
+                                        class=classes(vec![
+                                            "quality-tab-btn".into(),
+                                            ("active", (active_tab == VoiceVideoTrackKind::Camera).into()).into(),
+                                        ]),
+                                        on:click=move |_| settings_tab.set(VoiceVideoTrackKind::Camera),
+                                    ) { "Камера" }
+                                }
+
+                                (camera_picker_view)
+
+                                div(class="quality-preset-grid") {
+                                    (res_buttons)
+                                }
+                                div(class="quality-fps-row") {
+                                    (fps_buttons)
+                                }
+                                div(class="quality-telemetry-row") {
+                                    (telemetry_text)
+                                }
                             }
                         }
                     } else {
@@ -1328,6 +1712,7 @@ where
                 }
 
                 button(
+                    r#type="button",
                     class="voice-control-btn disconnect-btn",
                     on:click=on_disconnect,
                     title="Покинуть голосовой канал",

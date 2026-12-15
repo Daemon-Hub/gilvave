@@ -7,7 +7,10 @@ use gilvave_core::{
         servers::channels::{ChannelType, ChannelView},
         servers::{MemberView, Server, ServerSmallPart},
         users::friends::FriendView,
-        voice::{VideoCodecPreference, VoiceParticipantView, VoiceVideoTrackKind},
+        voice::{
+            CameraDeviceInfo, CaptureTargetInfo, VideoCodecPreference, VideoStreamQuality,
+            VoiceParticipantView, VoiceVideoTrackKind,
+        },
     },
     ids::{ChannelId, ServerId, UserId},
 };
@@ -43,6 +46,17 @@ pub struct VoiceContext {
     pub selected_screen_user_id: Signal<Option<UserId>>,
     pub is_focus_mode: Signal<bool>,
     pub channel_participants: Signal<HashMap<ChannelId, Vec<VoiceParticipantView>>>,
+    pub user_volumes: Signal<HashMap<UserId, f64>>,
+    pub is_capture_picker_open: Signal<bool>,
+    pub capture_targets: Signal<Vec<CaptureTargetInfo>>,
+    pub screen_quality: Signal<VideoStreamQuality>,
+    pub camera_quality: Signal<VideoStreamQuality>,
+    pub actual_screen_stats: Signal<Option<(u32, u32, u16)>>,
+    pub actual_camera_stats: Signal<Option<(u32, u32, u16)>>,
+    pub is_switching_quality: Signal<bool>,
+    pub available_cameras: Signal<Vec<CameraDeviceInfo>>,
+    pub selected_camera_id: Signal<Option<String>>,
+    pub active_camera_capabilities: Signal<Option<(u32, u32, u16)>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]

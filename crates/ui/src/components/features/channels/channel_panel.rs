@@ -24,7 +24,13 @@ pub fn ChannelPanel() -> View {
     let voice_context = use_context::<VoiceContext>();
 
     let is_voice_connected = create_memo(move || {
-        voice_context.connection_status.get() == VoiceConnectionStatus::Connected
+        matches!(
+            voice_context.connection_status.get(),
+            VoiceConnectionStatus::Connected | VoiceConnectionStatus::Reconnecting
+        )
+    });
+    let is_voice_reconnecting = create_memo(move || {
+        voice_context.connection_status.get() == VoiceConnectionStatus::Reconnecting
     });
 
     let active_voice_channel_name = create_memo(move || {
@@ -260,18 +266,35 @@ pub fn ChannelPanel() -> View {
             (if is_voice_connected.get() {
                 view! {
                     div(class="voice-status-bar") {
-                        div(class="voice-status-info", on:click=on_open_active_voice) {
-                            div(class="voice-status-indicator") {}
+                        button(
+                            r#type="button",
+                            class="voice-status-info",
+                            aria-label="Открыть активный голосовой канал",
+                            on:click=on_open_active_voice,
+                        ) {
+                            div(class=if is_voice_reconnecting.get() {
+                                "voice-status-indicator reconnecting"
+                            } else {
+                                "voice-status-indicator"
+                            }) {}
                             div(class="voice-status-text") {
-                                span(class="voice-status-title") { "Голос подключен" }
+                                span(class="voice-status-title") {
+                                    (if is_voice_reconnecting.get() {
+                                        "Переподключение..."
+                                    } else {
+                                        "Голос подключен"
+                                    })
+                                }
                                 span(class="voice-status-channel") { (active_voice_channel_name.get_clone()) }
                             }
                         }
                         div(class="voice-status-actions") {
                             button(
+                                r#type="button",
                                 class="voice-status-btn disconnect",
                                 on:click=on_disconnect_voice,
                                 title="Покинуть звонок",
+                                aria-label="Покинуть звонок",
                             ) {
                                 PhoneOffIcon()
                             }

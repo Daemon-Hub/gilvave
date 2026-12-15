@@ -6,9 +6,13 @@ use crate::{
         messages::MessageView,
         servers::{ChannelView, ServerSmallPart},
         users::friends::FriendView,
+        voice::{
+            CaptureTargetInfo, IceServerConfig, MediaBackendCapability, NativeScreenStreamInfo,
+            VideoCodecPreference, VideoStreamQuality, VoiceSignalData, VoiceVideoTrackKind,
+        },
     },
     error::ErrorInfo,
-    ids::{ChannelId, MessageId, ServerId},
+    ids::{ChannelId, MessageId, ServerId, UserId},
     settings::DeviceInfo,
 };
 
@@ -91,6 +95,53 @@ pub enum CommandArgs {
         filename: String,
         download_url: Option<String>,
     },
+    // Native Voice & Streaming Commands (Desktop/Mobile hardware backend)
+    VoiceGetCapabilities,
+    VoiceListCaptureTargets,
+    VoiceConnect {
+        channel_id: ChannelId,
+        ice_servers: Vec<IceServerConfig>,
+        muted: bool,
+        deafened: bool,
+    },
+    VoiceDisconnect,
+    VoiceHandleSignal {
+        channel_id: ChannelId,
+        signal: VoiceSignalData,
+    },
+    VoiceSetMuted {
+        muted: bool,
+    },
+    VoiceSetDeafened {
+        deafened: bool,
+    },
+    VoiceSetRemoteVolume {
+        user_id: UserId,
+        volume: f32,
+    },
+    VoiceSetCamera {
+        enabled: bool,
+        codec: VideoCodecPreference,
+        quality: VideoStreamQuality,
+    },
+    VoiceStartScreenShare {
+        target_id: String,
+        include_audio: bool,
+        codec: VideoCodecPreference,
+        quality: VideoStreamQuality,
+    },
+    VoiceStopScreenShare,
+    VoiceSetScreenAudio {
+        enabled: bool,
+    },
+    VoiceSetCodec {
+        codec: VideoCodecPreference,
+    },
+    VoiceSetStreamQuality {
+        track_kind: VoiceVideoTrackKind,
+        quality: VideoStreamQuality,
+    },
+    VoiceIceRestart,
 }
 
 impl CommandArgs {
@@ -130,6 +181,11 @@ pub enum CommandResponse {
     GetCachedMedia(Option<String>),
     OpenFile,
     SaveFileToDownloads(String),
+    // Native Voice & Streaming Responses
+    VoiceCapabilities(MediaBackendCapability),
+    VoiceCaptureTargets(Vec<CaptureTargetInfo>),
+    VoiceNativeScreenStarted(NativeScreenStreamInfo),
+    VoiceAck,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

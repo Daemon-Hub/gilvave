@@ -234,6 +234,30 @@ pub fn HomePanel() -> View {
         .map(|v| v.clamp(0.0, 1.0))
         .unwrap_or(1.0);
 
+    let cached_screen_quality = web_sys::window()
+        .and_then(|w| w.local_storage().ok())
+        .flatten()
+        .and_then(|s| s.get_item("gilvave_screen_quality").ok().flatten())
+        .and_then(|val| {
+            serde_json::from_str::<gilvave_core::dto::voice::VideoStreamQuality>(&val).ok()
+        })
+        .unwrap_or_else(gilvave_core::dto::voice::VideoStreamQuality::default_screen);
+
+    let cached_camera_quality = web_sys::window()
+        .and_then(|w| w.local_storage().ok())
+        .flatten()
+        .and_then(|s| s.get_item("gilvave_camera_quality").ok().flatten())
+        .and_then(|val| {
+            serde_json::from_str::<gilvave_core::dto::voice::VideoStreamQuality>(&val).ok()
+        })
+        .unwrap_or_else(gilvave_core::dto::voice::VideoStreamQuality::default_camera);
+
+    let cached_camera_id = web_sys::window()
+        .and_then(|w| w.local_storage().ok())
+        .flatten()
+        .and_then(|s| s.get_item("gilvave_selected_camera_id").ok().flatten())
+        .filter(|val| !val.trim().is_empty());
+
     let voice_context = VoiceContext {
         current_channel_id: create_signal(None),
         connection_status: create_signal(VoiceConnectionStatus::Disconnected),
@@ -255,6 +279,17 @@ pub fn HomePanel() -> View {
         selected_screen_user_id: create_signal(None),
         is_focus_mode: create_signal(false),
         channel_participants: create_signal(std::collections::HashMap::new()),
+        user_volumes: create_signal(std::collections::HashMap::new()),
+        is_capture_picker_open: create_signal(false),
+        capture_targets: create_signal(Vec::new()),
+        screen_quality: create_signal(cached_screen_quality),
+        camera_quality: create_signal(cached_camera_quality),
+        actual_screen_stats: create_signal(None),
+        actual_camera_stats: create_signal(None),
+        is_switching_quality: create_signal(false),
+        available_cameras: create_signal(Vec::new()),
+        selected_camera_id: create_signal(cached_camera_id),
+        active_camera_capabilities: create_signal(None),
     };
     provide_context(voice_context);
 
@@ -264,6 +299,12 @@ pub fn HomePanel() -> View {
     create_effect(move || {
         if !screen_wrapper.is_home() {
             session_active.set(false);
+            if crate::voice::VoiceManager::is_connected() {
+                let uid = user_profile.user_id.get_untracked();
+                wasm_bindgen_futures::spawn_local(async move {
+                    crate::voice::VoiceManager::disconnect(voice_context, uid).await;
+                });
+            }
             return;
         }
         if session_active.get_untracked() {
@@ -346,6 +387,7 @@ pub fn HomePanel() -> View {
                             if let Some(srv) = server_context.current.get_clone() {
                                 let _ = WsService::server_online(srv.id).await;
                             }
+                            crate::voice::VoiceManager::on_ws_reconnected(voice_context);
                         }
                         crate::gateway::handler::GatewayEvent::ServerOnline {
                             server_id,
@@ -372,11 +414,10 @@ pub fn HomePanel() -> View {
                         }
                         crate::gateway::handler::GatewayEvent::Disconnected => {
                             if voice_context.current_channel_id.get_untracked().is_some() {
-                                crate::voice::VoiceManager::disconnect(
+                                crate::voice::VoiceManager::on_ws_disconnected(
                                     voice_context,
                                     user_profile.user_id.get_untracked(),
-                                )
-                                .await;
+                                );
                             }
                         }
                         crate::gateway::handler::GatewayEvent::VoiceCallMoved { channel_id }
@@ -456,6 +497,7 @@ pub fn HomePanel() -> View {
                                 }
                             });
                             if voice_context.current_channel_id.get() == Some(channel_id) {
+                                crate::voice::VoiceManager::remove_participant_audio(user_id);
                                 voice_context.remote_video_streams.update(|map| {
                                     map.remove(&user_id);
                                 });
@@ -608,20 +650,58 @@ pub fn HomePanel() -> View {
                                 channel_id, user_id, track_kind, codec,
                             );
                         }
+                        crate::gateway::handler::GatewayEvent::VoiceStreamQualityUpdate {
+                            channel_id,
+                            user_id,
+                            track_kind,
+                            quality,
+                        } => {
+                            voice_context.channel_participants.update(|map| {
+                                if let Some(list) = map.get_mut(&channel_id)
+                                    && let Some(p) = list.iter_mut().find(|p| p.user_id == user_id)
+                                {
+                                    match track_kind {
+                                        gilvave_core::dto::voice::VoiceVideoTrackKind::Camera => {
+                                            p.camera_quality = Some(quality);
+                                        }
+                                        gilvave_core::dto::voice::VoiceVideoTrackKind::Screen => {
+                                            p.screen_quality = Some(quality);
+                                        }
+                                    }
+                                }
+                            });
+                            if voice_context.current_channel_id.get() == Some(channel_id) {
+                                voice_context.participants.update(|list| {
+                                    if let Some(p) = list.iter_mut().find(|p| p.user_id == user_id)
+                                    {
+                                        match track_kind {
+                                            gilvave_core::dto::voice::VoiceVideoTrackKind::Camera => {
+                                                p.camera_quality = Some(quality);
+                                            }
+                                            gilvave_core::dto::voice::VoiceVideoTrackKind::Screen => {
+                                                p.screen_quality = Some(quality);
+                                            }
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                        crate::gateway::handler::GatewayEvent::VoiceRoomReassigned {
+                            channel_id,
+                        } if voice_context.current_channel_id.get_untracked()
+                            == Some(channel_id) =>
+                        {
+                            crate::voice::VoiceManager::on_room_reassigned(
+                                channel_id,
+                                voice_context,
+                                user_profile,
+                            );
+                        }
                         crate::gateway::handler::GatewayEvent::VoiceSignal {
                             channel_id,
                             signal,
                         } if voice_context.current_channel_id.get() == Some(channel_id) => {
-                            wasm_bindgen_futures::spawn_local(async move {
-                                if let Err(e) =
-                                    crate::voice::VoiceManager::handle_signal(channel_id, signal)
-                                        .await
-                                {
-                                    web_sys::console::error_1(
-                                        &format!("[VoiceManager] Signal error: {e}").into(),
-                                    );
-                                }
-                            });
+                            crate::voice::VoiceManager::enqueue_signal(channel_id, signal);
                         }
                         _ => {}
                     }

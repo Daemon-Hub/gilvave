@@ -4,7 +4,10 @@ use std::sync::{Arc, LazyLock, Mutex};
 use gilvave_core::{
     dto::{
         messages::MessageView,
-        voice::{VideoCodecPreference, VoiceParticipantView, VoiceSignalData, VoiceVideoTrackKind},
+        voice::{
+            VideoCodecPreference, VideoStreamQuality, VoiceParticipantView, VoiceSignalData,
+            VoiceVideoTrackKind,
+        },
         ws::ServerRecieve,
     },
     ids::{ChannelId, MessageId, ServerId, UserId},
@@ -80,6 +83,15 @@ pub enum GatewayEvent {
         user_id: UserId,
         track_kind: VoiceVideoTrackKind,
         codec: VideoCodecPreference,
+    },
+    VoiceStreamQualityUpdate {
+        channel_id: ChannelId,
+        user_id: UserId,
+        track_kind: VoiceVideoTrackKind,
+        quality: VideoStreamQuality,
+    },
+    VoiceRoomReassigned {
+        channel_id: ChannelId,
     },
 }
 
@@ -328,6 +340,25 @@ pub async fn handle(text: &str) {
                     track_kind,
                     codec,
                 });
+            }
+            ServerRecieve::VoiceStreamQualityUpdate {
+                channel_id,
+                user_id,
+                track_kind,
+                quality,
+            } => {
+                dispatch_gateway_event(GatewayEvent::VoiceStreamQualityUpdate {
+                    channel_id,
+                    user_id,
+                    track_kind,
+                    quality,
+                });
+            }
+            ServerRecieve::VoiceRoomReassigned { channel_id } => {
+                dispatch_gateway_event(GatewayEvent::VoiceRoomReassigned { channel_id });
+            }
+            ServerRecieve::VoiceIceServers { ice_servers } => {
+                crate::voice::VoiceManager::set_ice_servers(ice_servers);
             }
         },
         Err(e) => {

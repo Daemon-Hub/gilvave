@@ -99,6 +99,43 @@
                         flex-shrink: 0;
                     }
 
+                    .stream-quality-badge {
+                        display: inline-flex;
+                        align-items: center;
+                        min-height: 24px;
+                        padding: 2px 8px;
+                        border-radius: $radius-full;
+                        background: $color-bg-panel;
+                        border: 1px solid $color-border-subtle;
+                        color: $color-text-channel;
+                        font-size: 11px;
+                        font-weight: $font-weight-semibold;
+                        font-variant-numeric: tabular-nums;
+                        flex-shrink: 0;
+
+                        &.interactive {
+                            cursor: pointer;
+                            color: $color-primary-light;
+                            border-color: $color-primary-alpha-30;
+                            transition: background 0.15s ease, border-color 0.15s ease;
+
+                            &:hover {
+                                background: $color-primary-alpha-15;
+                                border-color: $color-primary-alpha-40;
+                            }
+
+                            &:focus-visible {
+                                outline: 2px solid $color-primary-light;
+                                outline-offset: 2px;
+                            }
+
+                            @include respond-to(sm) {
+                                min-height: 44px;
+                                padding: 4px 12px;
+                            }
+                        }
+                    }
+
                     .screen-sharer-tabs {
                         display: inline-flex;
                         align-items: center;
@@ -971,17 +1008,23 @@
             transition: background 0.15s ease, color 0.15s ease, transform 0.1s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 
             @include respond-to(md) {
-                min-height: 36px;
+                min-height: 44px;
                 padding: 0 10px;
                 font-size: 11px;
                 gap: 5px;
             }
 
             @include respond-to(sm) {
-                min-height: 34px;
-                padding: 0 8px;
+                min-height: 44px;
+                min-width: 44px;
+                padding: 0 10px;
                 font-size: 11px;
                 gap: 4px;
+            }
+
+            &:focus-visible {
+                outline: 2px solid $color-primary-light;
+                outline-offset: 2px;
             }
 
             svg {
@@ -1057,11 +1100,171 @@
                 border-radius: $radius-xl;
                 padding: 12px;
                 box-shadow: 0 16px 40px $color-black-alpha-50;
-                width: 280px;
+                width: min(330px, calc(100vw - 24px));
+                max-width: calc(100vw - 24px);
+                max-height: min(76dvh, 560px);
+                overflow-y: auto;
                 z-index: 100;
                 display: flex;
                 flex-direction: column;
                 gap: 6px;
+
+                @include respond-to(sm) {
+                    position: fixed;
+                    left: 50%;
+                    bottom: 84px;
+                    transform: translateX(-50%);
+                }
+
+                .quality-target-tabs {
+                    display: grid;
+                    grid-template-columns: 1fr 1fr;
+                    gap: 6px;
+                    margin-bottom: 2px;
+
+                    .quality-tab-btn {
+                        min-height: 32px;
+                        border-radius: $radius-md;
+                        border: 1px solid $color-border-subtle;
+                        background: $color-bg-panel;
+                        color: $color-text-muted;
+                        font-size: $font-size-xs;
+                        font-weight: $font-weight-semibold;
+                        cursor: pointer;
+                        transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+
+                        @include respond-to(sm) {
+                            min-height: 44px;
+                        }
+
+                        &:hover {
+                            color: $color-text-white;
+                            background: $color-bg-panel-hover;
+                        }
+
+                        &.active {
+                            background: $color-primary-alpha-15;
+                            border-color: $color-primary-alpha-40;
+                            color: $color-primary-light;
+                        }
+
+                        &:focus-visible {
+                            outline: 2px solid $color-primary-light;
+                            outline-offset: 1px;
+                        }
+                    }
+                }
+
+                .quality-preset-grid {
+                    display: flex;
+                    flex-wrap: wrap;
+                    gap: 6px;
+                }
+
+                .quality-camera-picker {
+                    display: flex;
+                    flex-wrap: wrap;
+                    gap: 6px;
+
+                    .quality-camera-btn {
+                        flex: 1 1 auto;
+                        min-height: 36px;
+                        padding: 4px 10px;
+                        border-radius: $radius-md;
+                        border: 1px solid $color-border-subtle;
+                        background: $color-bg-panel-dark;
+                        color: $color-text-channel;
+                        font-size: $font-size-xs;
+                        font-weight: $font-weight-semibold;
+                        cursor: pointer;
+                        overflow: hidden;
+                        text-overflow: ellipsis;
+                        white-space: nowrap;
+                        max-width: 100%;
+                        transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+
+                        @include respond-to(sm) {
+                            min-height: 44px;
+                        }
+
+                        &:hover {
+                            background: $color-bg-panel-hover;
+                            color: $color-text-white;
+                            border-color: $color-primary-alpha-30;
+                        }
+
+                        &.selected {
+                            background: $color-primary-alpha-15;
+                            border-color: $color-primary-alpha-40;
+                            color: $color-primary-light;
+                        }
+
+                        &:focus-visible {
+                            outline: 2px solid $color-primary-light;
+                            outline-offset: 1px;
+                        }
+                    }
+                }
+
+                .quality-fps-row {
+                    display: grid;
+                    grid-template-columns: 1fr 1fr;
+                    gap: 6px;
+                }
+
+                .quality-preset-btn {
+                    flex: 1 1 auto;
+                    min-width: 62px;
+                    min-height: 36px;
+                    padding: 4px 10px;
+                    border-radius: $radius-md;
+                    border: 1px solid $color-border-subtle;
+                    background: $color-bg-panel-dark;
+                    color: $color-text-channel;
+                    font-size: $font-size-xs;
+                    font-weight: $font-weight-semibold;
+                    cursor: pointer;
+                    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+
+                    @include respond-to(sm) {
+                        min-height: 44px;
+                    }
+
+                    &:hover:not(:disabled) {
+                        background: $color-bg-panel-hover;
+                        color: $color-text-white;
+                        border-color: $color-primary-alpha-30;
+                    }
+
+                    &.selected {
+                        background: $color-primary-alpha-15;
+                        border-color: $color-primary-alpha-40;
+                        color: $color-primary-light;
+                    }
+
+                    &:disabled {
+                        opacity: 0.45;
+                        cursor: not-allowed;
+                    }
+
+                    &:focus-visible {
+                        outline: 2px solid $color-primary-light;
+                        outline-offset: 1px;
+                    }
+                }
+
+                .quality-telemetry-row {
+                    font-size: 11px;
+                    color: $color-text-muted;
+                    padding: 2px 6px;
+                    font-variant-numeric: tabular-nums;
+                }
+
+                .popover-section-divider {
+                    height: 1px;
+                    background: $color-border-subtle;
+                    margin: 4px 0;
+                }
 
                 .codec-popover-title {
                     font-size: 11px;
@@ -1097,6 +1300,11 @@
                     &:hover:not(:disabled) {
                         background: $color-bg-panel-hover;
                         border-color: $color-primary-alpha-20;
+                    }
+
+                    &:focus-visible {
+                        outline: 2px solid $color-primary-light;
+                        outline-offset: 1px;
                     }
 
                     &:disabled {
@@ -1157,6 +1365,358 @@
                         line-height: 1.25;
                     }
                 }
+            }
+        }
+    }
+
+    .voice-reconnecting-banner {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding: 8px 14px;
+        margin: 8px 14px 0;
+        border-radius: $radius-md;
+        background: $color-primary-alpha-15;
+        border: 1px solid $color-primary-alpha-30;
+        color: $color-text-white;
+        font-size: $font-size-xs;
+        font-weight: $font-weight-semibold;
+
+        .voice-reconnecting-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: $color-primary-light;
+            flex-shrink: 0;
+        }
+    }
+
+    .voice-participant-card.filmstrip-card:focus-visible {
+        outline: 2px solid $color-primary-light;
+        outline-offset: 2px;
+    }
+}
+
+.voice-capture-picker-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 220;
+    background: $color-black-alpha-50;
+    backdrop-filter: blur(8px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+}
+
+.voice-capture-picker-modal {
+    width: min(760px, 100%);
+    max-height: min(86dvh, 720px);
+    display: flex;
+    flex-direction: column;
+    background: $color-bg-panel-darkest;
+    border: 1px solid $color-border-subtle;
+    border-radius: $radius-xl;
+    box-shadow: 0 20px 48px $color-black-alpha-50;
+    overflow: hidden;
+
+    .capture-picker-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 14px 18px;
+        border-bottom: 1px solid $color-border-subtle;
+
+        .capture-picker-title {
+            margin: 0;
+            font-size: $font-size-base;
+            font-weight: $font-weight-bold;
+            color: $color-text-white;
+        }
+
+        .capture-picker-header-actions {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .capture-picker-refresh-btn {
+            min-height: 36px;
+            padding: 6px 12px;
+            border-radius: $radius-md;
+            border: 1px solid $color-border-subtle;
+            background: $color-bg-panel-dark;
+            color: $color-text-channel;
+            font-size: $font-size-xs;
+            font-weight: $font-weight-semibold;
+            cursor: pointer;
+            transition: background 0.15s ease, color 0.15s ease;
+
+            @include respond-to(sm) {
+                min-height: 44px;
+            }
+
+            &:hover:not(:disabled) {
+                background: $color-bg-panel-hover;
+                color: $color-text-white;
+            }
+
+            &:disabled {
+                opacity: 0.5;
+                cursor: not-allowed;
+            }
+
+            &:focus-visible {
+                outline: 2px solid $color-primary-light;
+                outline-offset: 2px;
+            }
+        }
+
+        .capture-picker-close-btn {
+            min-width: 44px;
+            min-height: 44px;
+            border: none;
+            border-radius: $radius-md;
+            background: transparent;
+            color: $color-text-muted;
+            cursor: pointer;
+            font-size: 16px;
+
+            &:hover {
+                background: $color-bg-panel-hover;
+                color: $color-text-white;
+            }
+
+            &:focus-visible {
+                outline: 2px solid $color-primary-light;
+                outline-offset: 2px;
+            }
+        }
+    }
+
+    .capture-picker-tabs {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+        padding: 10px 18px;
+        border-bottom: 1px solid $color-border-subtle;
+
+        .capture-picker-tab {
+            min-height: 40px;
+            padding: 6px 12px;
+            border-radius: $radius-md;
+            border: 1px solid $color-border-subtle;
+            background: $color-bg-panel;
+            color: $color-text-muted;
+            font-size: $font-size-xs;
+            font-weight: $font-weight-semibold;
+            cursor: pointer;
+            transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+
+            @include respond-to(sm) {
+                min-height: 44px;
+            }
+
+            &:hover {
+                background: $color-bg-panel-hover;
+                color: $color-text-white;
+            }
+
+            &.active {
+                background: $color-primary-alpha-15;
+                border-color: $color-primary-alpha-40;
+                color: $color-primary-light;
+            }
+
+            &:focus-visible {
+                outline: 2px solid $color-primary-light;
+                outline-offset: 1px;
+            }
+        }
+    }
+
+    .capture-picker-body {
+        padding: 14px 18px;
+        overflow-y: auto;
+        flex: 1 1 auto;
+        min-height: 180px;
+
+        .capture-picker-empty {
+            padding: 36px 16px;
+            text-align: center;
+            font-size: $font-size-sm;
+            color: $color-text-muted;
+        }
+
+        .capture-picker-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+            gap: 12px;
+        }
+
+        .capture-target-card {
+            display: flex;
+            flex-direction: column;
+            align-items: stretch;
+            gap: 8px;
+            padding: 8px;
+            border-radius: $radius-md;
+            border: 1px solid $color-border-subtle;
+            background: $color-bg-panel-dark;
+            color: $color-text-white;
+            text-align: left;
+            cursor: pointer;
+            overflow: hidden;
+            transition: background 0.15s ease, border-color 0.15s ease;
+
+            &:hover {
+                background: $color-bg-panel-hover;
+                border-color: $color-primary-alpha-40;
+            }
+
+            &:focus-visible {
+                outline: 2px solid $color-primary-light;
+                outline-offset: 2px;
+            }
+
+            .capture-target-thumb-wrap {
+                width: 100%;
+                aspect-ratio: 16 / 9;
+                border-radius: $radius-sm;
+                background: $color-bg-panel-darkest;
+                overflow: hidden;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                border: 1px solid $color-border-subtle;
+
+                .capture-target-thumb {
+                    width: 100%;
+                    height: 100%;
+                    object-fit: cover;
+                    display: block;
+                }
+
+                .capture-target-thumb-placeholder {
+                    font-size: $font-size-xs;
+                    color: $color-text-muted;
+                    font-variant-numeric: tabular-nums;
+                }
+            }
+
+            .capture-target-info {
+                display: flex;
+                flex-direction: column;
+                gap: 2px;
+                min-width: 0;
+                padding: 0 2px 2px;
+
+                .capture-target-name {
+                    font-size: $font-size-xs;
+                    font-weight: $font-weight-semibold;
+                    color: $color-text-white;
+                    width: 100%;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    white-space: nowrap;
+                }
+
+                .capture-target-meta {
+                    font-size: 11px;
+                    color: $color-text-muted;
+                    font-variant-numeric: tabular-nums;
+                }
+            }
+        }
+    }
+
+    .capture-picker-footer {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 12px 18px 14px;
+        border-top: 1px solid $color-border-subtle;
+        background: $color-bg-panel;
+
+        .capture-picker-quality-controls {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+        }
+
+        .capture-picker-control-group {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+
+            .capture-picker-control-label {
+                font-size: 11px;
+                text-transform: uppercase;
+                letter-spacing: 0.05em;
+                color: $color-text-muted;
+                font-weight: $font-weight-bold;
+            }
+
+            .capture-picker-pill-row {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 6px;
+            }
+
+            .capture-picker-pill {
+                min-height: 32px;
+                padding: 4px 10px;
+                border-radius: $radius-md;
+                border: 1px solid $color-border-subtle;
+                background: $color-bg-panel-dark;
+                color: $color-text-channel;
+                font-size: $font-size-xs;
+                font-weight: $font-weight-semibold;
+                cursor: pointer;
+                transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+
+                @include respond-to(sm) {
+                    min-height: 44px;
+                }
+
+                &:hover:not(:disabled) {
+                    background: $color-bg-panel-hover;
+                    color: $color-text-white;
+                }
+
+                &.selected {
+                    background: $color-primary-alpha-15;
+                    border-color: $color-primary-alpha-40;
+                    color: $color-primary-light;
+                }
+
+                &:disabled {
+                    opacity: 0.45;
+                    cursor: not-allowed;
+                }
+
+                &:focus-visible {
+                    outline: 2px solid $color-primary-light;
+                    outline-offset: 1px;
+                }
+            }
+        }
+
+        .capture-picker-checkbox-label {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            min-height: 36px;
+            cursor: pointer;
+            font-size: $font-size-xs;
+            color: $color-text-channel;
+
+            @include respond-to(sm) {
+                min-height: 44px;
             }
         }
     }

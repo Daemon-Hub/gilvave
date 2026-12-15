@@ -51,7 +51,7 @@ where
                 }
                 div(class="spec-item") {
                     span(class="spec-icon") { HeadphonesIcon() }
-                    span { "Стерео звук 64 kbps" }
+                    span { "Голос Opus 64 kbps, экран стерео" }
                 }
             }
 

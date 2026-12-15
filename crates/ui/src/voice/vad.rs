@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use sycamore::prelude::Signal;
-use web_sys::{AnalyserNode, AudioContext, MediaStream};
+use web_sys::{AnalyserNode, AudioContext, MediaStream, MediaStreamAudioSourceNode};
 
 use gilvave_core::ids::ChannelId;
 
@@ -10,7 +10,9 @@ use crate::gateway::service::WsService;
 pub struct VadController {
     is_active: Arc<AtomicBool>,
     suppress_trailing_ws: Arc<AtomicBool>,
-    audio_ctx: AudioContext,
+    source: MediaStreamAudioSourceNode,
+    analyser: AnalyserNode,
+    owned_audio_ctx: Option<AudioContext>,
 }
 
 impl VadController {
@@ -19,8 +21,17 @@ impl VadController {
         channel_id: ChannelId,
         is_speaking_signal: Signal<bool>,
         is_muted_signal: Signal<bool>,
+        shared_audio_ctx: Option<&AudioContext>,
     ) -> Result<Self, String> {
-        let audio_ctx = AudioContext::new().map_err(|e| format!("{e:?}"))?;
+        let (audio_ctx, owned_audio_ctx) = match shared_audio_ctx {
+            Some(ctx) => (ctx.clone(), None),
+            None => {
+                let ctx = AudioContext::new().map_err(|e| format!("{e:?}"))?;
+                (ctx.clone(), Some(ctx))
+            }
+        };
+        let _ = audio_ctx.resume();
+
         let source = audio_ctx
             .create_media_stream_source(stream)
             .map_err(|e| format!("{e:?}"))?;
@@ -37,10 +48,11 @@ impl VadController {
         let suppress_trailing_ws = Arc::new(AtomicBool::new(false));
         let active_flag = is_active.clone();
         let suppress_flag = suppress_trailing_ws.clone();
+        let analyser_for_loop = analyser.clone();
 
         wasm_bindgen_futures::spawn_local(async move {
             vad_loop(
-                analyser,
+                analyser_for_loop,
                 channel_id,
                 is_speaking_signal,
                 is_muted_signal,
@@ -53,14 +65,20 @@ impl VadController {
         Ok(Self {
             is_active,
             suppress_trailing_ws,
-            audio_ctx,
+            source,
+            analyser,
+            owned_audio_ctx,
         })
     }
 
     pub fn stop(&self) {
         self.suppress_trailing_ws.store(true, Ordering::Relaxed);
         self.is_active.store(false, Ordering::Relaxed);
-        let _ = self.audio_ctx.close();
+        let _ = self.source.disconnect();
+        let _ = self.analyser.disconnect();
+        if let Some(ref ctx) = self.owned_audio_ctx {
+            let _ = ctx.close();
+        }
     }
 }
 
@@ -83,7 +101,7 @@ async fn vad_loop(
 
     let mut current_speaking = false;
     let mut hangover_ticks: u8 = 0;
-    const HANGOVER_MAX: u8 = 8; // ~800ms hangover to prevent syllable flicker and ensure wave completion
+    const HANGOVER_MAX: u8 = 8;
     const VOLUME_THRESHOLD: u32 = 18;
 
     while active_flag.load(Ordering::Relaxed) {
@@ -105,7 +123,7 @@ async fn vad_loop(
 
         analyser.get_byte_frequency_data(&mut buffer);
 
-        let sum: u32 = buffer.iter().map(|&x| x as u32).sum();
+        let sum: u32 = buffer.iter().map(|&x| u32::from(x)).sum();
         let avg = sum / (bin_count.max(1) as u32);
 
         if avg >= VOLUME_THRESHOLD {

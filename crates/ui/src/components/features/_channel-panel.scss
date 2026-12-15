@@ -318,7 +318,18 @@
         align-items: center;
         gap: 8px;
         min-width: 0;
+        min-height: 44px;
+        padding: 4px 6px;
+        border: none;
+        border-radius: $radius-md;
+        background: transparent;
+        text-align: left;
         cursor: pointer;
+
+        &:focus-visible {
+            outline: 2px solid $color-primary-light;
+            outline-offset: 2px;
+        }
 
         .voice-status-indicator {
             width: 8px;
@@ -327,6 +338,11 @@
             background: $color-status-online;
             box-shadow: 0 0 6px $color-status-online;
             flex-shrink: 0;
+
+            &.reconnecting {
+                background: $color-primary-light;
+                box-shadow: 0 0 6px $color-primary-light;
+            }
         }
 
         .voice-status-text {

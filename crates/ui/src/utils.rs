@@ -140,6 +140,27 @@ async fn handle_command_web(args: Value) -> CommandResult {
         CommandArgs::SaveFileToDownloads { filename, .. } => {
             CommandResult::Ok(CommandResponse::SaveFileToDownloads(filename))
         }
+        CommandArgs::VoiceGetCapabilities => CommandResult::Ok(
+            CommandResponse::VoiceCapabilities(
+                gilvave_core::dto::voice::MediaBackendCapability::FallbackWeb,
+            ),
+        ),
+        CommandArgs::VoiceListCaptureTargets => {
+            CommandResult::Ok(CommandResponse::VoiceCaptureTargets(Vec::new()))
+        }
+        CommandArgs::VoiceConnect { .. }
+        | CommandArgs::VoiceDisconnect
+        | CommandArgs::VoiceHandleSignal { .. }
+        | CommandArgs::VoiceSetMuted { .. }
+        | CommandArgs::VoiceSetDeafened { .. }
+        | CommandArgs::VoiceSetRemoteVolume { .. }
+        | CommandArgs::VoiceSetCamera { .. }
+        | CommandArgs::VoiceStartScreenShare { .. }
+        | CommandArgs::VoiceStopScreenShare
+        | CommandArgs::VoiceSetScreenAudio { .. }
+        | CommandArgs::VoiceSetCodec { .. }
+        | CommandArgs::VoiceSetStreamQuality { .. }
+        | CommandArgs::VoiceIceRestart => CommandResult::Ok(CommandResponse::VoiceAck),
     }
 }
 

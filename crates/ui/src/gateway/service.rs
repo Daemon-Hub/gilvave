@@ -117,6 +117,46 @@ impl WsService {
         }
     }
 
+    pub async fn resume_voice_channel(
+        channel_id: ChannelId,
+        session_epoch: u64,
+    ) -> Result<(), ErrorInfo> {
+        let sender_ptr = SENDER.lock().await;
+        match sender_ptr.as_ref() {
+            Some(sender) => sender
+                .unbounded_send(ServerSend::ResumeVoiceChannel {
+                    channel_id,
+                    session_epoch,
+                })
+                .map_err(|e| ErrorInfo::from_code(ErrorCode::GatewaySendFailed, e.to_string())),
+            None => Err(ErrorInfo::from_code(
+                ErrorCode::GatewayNotInitialized,
+                "WebSocket sender not initialized".to_string(),
+            )),
+        }
+    }
+
+    pub async fn update_voice_stream_quality(
+        channel_id: ChannelId,
+        track_kind: gilvave_core::dto::voice::VoiceVideoTrackKind,
+        quality: gilvave_core::dto::voice::VideoStreamQuality,
+    ) -> Result<(), ErrorInfo> {
+        let sender_ptr = SENDER.lock().await;
+        match sender_ptr.as_ref() {
+            Some(sender) => sender
+                .unbounded_send(ServerSend::VoiceStreamQualityUpdate {
+                    channel_id,
+                    track_kind,
+                    quality,
+                })
+                .map_err(|e| ErrorInfo::from_code(ErrorCode::GatewaySendFailed, e.to_string())),
+            None => Err(ErrorInfo::from_code(
+                ErrorCode::GatewayNotInitialized,
+                "WebSocket sender not initialized".to_string(),
+            )),
+        }
+    }
+
     pub async fn left_voice_channel(channel_id: ChannelId) -> Result<(), ErrorInfo> {
         web_sys::console::log_1(
             &format!("[WS SERVICE] left_voice_channel: channel_id={channel_id}").into(),

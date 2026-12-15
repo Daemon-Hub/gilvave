@@ -692,3 +692,155 @@ fn test_friends_dto_serde() {
     let json_res = serde_json::to_string(&res).unwrap();
     assert!(json_res.contains("\"status\":\"sent\""));
 }
+
+#[test]
+fn test_voice_ice_servers_roundtrip() {
+    use gilvave_core::dto::{voice::IceServerConfig, ws::ServerRecieve};
+
+    let payload = r#"{
+        "op": "VOICE_ICE_SERVERS",
+        "d": {
+            "ice_servers": [
+                { "urls": ["stun:127.0.0.1:3478"] },
+                {
+                    "urls": ["turn:127.0.0.1:3478?transport=udp", "turns:127.0.0.1:5349?transport=tcp"],
+                    "username": "gilvave",
+                    "credential": "secret"
+                }
+            ]
+        }
+    }"#;
+
+    let parsed: ServerRecieve = serde_json::from_str(payload).unwrap();
+    match parsed {
+        ServerRecieve::VoiceIceServers { ice_servers } => {
+            assert_eq!(ice_servers.len(), 2);
+            assert_eq!(
+                ice_servers[0],
+                IceServerConfig {
+                    urls: vec!["stun:127.0.0.1:3478".to_string()],
+                    username: None,
+                    credential: None,
+                }
+            );
+            assert_eq!(ice_servers[1].username.as_deref(), Some("gilvave"));
+            assert_eq!(ice_servers[1].credential.as_deref(), Some("secret"));
+        }
+        other => panic!("unexpected variant: {other:?}"),
+    }
+}
+
+#[test]
+fn test_native_screen_capture_dto_roundtrip() {
+    use gilvave_core::dto::{
+        command::{CommandArgs, CommandResponse},
+        voice::{MediaBackendCapability, NativeScreenStreamInfo},
+    };
+
+    let cap_json = serde_json::to_string(&MediaBackendCapability::NativeScreenCapture).unwrap();
+    let cap: MediaBackendCapability = serde_json::from_str(&cap_json).unwrap();
+    assert_eq!(cap, MediaBackendCapability::NativeScreenCapture);
+
+    let info = NativeScreenStreamInfo {
+        ws_port: 43210,
+        auth_token: "deadbeef".to_string(),
+        width: 1920,
+        height: 1080,
+        fps: 60,
+        has_audio: true,
+    };
+    let resp = CommandResponse::VoiceNativeScreenStarted(info.clone());
+    let resp_json = serde_json::to_string(&resp).unwrap();
+    let decoded: CommandResponse = serde_json::from_str(&resp_json).unwrap();
+    match decoded {
+        CommandResponse::VoiceNativeScreenStarted(parsed) => assert_eq!(parsed, info),
+        other => panic!("unexpected response: {other:?}"),
+    }
+
+    let audio_cmd = CommandArgs::VoiceSetScreenAudio { enabled: true };
+    let cmd_json = audio_cmd.to_json();
+    let parsed_cmd: CommandArgs = serde_json::from_value(cmd_json["command"].clone()).unwrap();
+    assert!(matches!(
+        parsed_cmd,
+        CommandArgs::VoiceSetScreenAudio { enabled: true }
+    ));
+}
+
+#[test]
+fn test_camera_device_capabilities_and_clamping() {
+    use gilvave_core::dto::voice::{
+        CameraDeviceInfo, CameraFacing, VideoFpsPreset, VideoResolutionPreset, VideoStreamQuality,
+    };
+
+    let webcam_720 = CameraDeviceInfo {
+        id: "cam-0".to_string(),
+        label: "HD Webcam".to_string(),
+        facing: CameraFacing::Unknown,
+        max_width: Some(1280),
+        max_height: Some(720),
+        max_fps: Some(30),
+    };
+    assert!(webcam_720.supports_resolution(VideoResolutionPreset::P480));
+    assert!(webcam_720.supports_resolution(VideoResolutionPreset::P720));
+    assert!(!webcam_720.supports_resolution(VideoResolutionPreset::P1080));
+    assert!(!webcam_720.supports_resolution(VideoResolutionPreset::P1440));
+    assert!(!webcam_720.supports_fps(VideoResolutionPreset::P720, VideoFpsPreset::Fps60));
+    assert_eq!(
+        webcam_720.clamp_quality(VideoStreamQuality {
+            resolution: VideoResolutionPreset::P1080,
+            fps: VideoFpsPreset::Fps60,
+            max_bitrate_bps: 4_500_000,
+        }),
+        VideoStreamQuality {
+            resolution: VideoResolutionPreset::P720,
+            fps: VideoFpsPreset::Fps30,
+            max_bitrate_bps: 1_800_000,
+        }
+    );
+
+    // Portrait mobile sensor 1080x1920 @ 59.94 FPS (reported as 59)
+    let phone_front = CameraDeviceInfo {
+        id: "1".to_string(),
+        label: "Фронтальная".to_string(),
+        facing: CameraFacing::Front,
+        max_width: Some(1080),
+        max_height: Some(1920),
+        max_fps: Some(59),
+    };
+    assert!(phone_front.supports_resolution(VideoResolutionPreset::P1080));
+    assert!(!phone_front.supports_resolution(VideoResolutionPreset::P1440));
+    assert!(phone_front.supports_fps(VideoResolutionPreset::P1080, VideoFpsPreset::Fps60));
+    assert!(!phone_front.supports_fps(VideoResolutionPreset::P480, VideoFpsPreset::Fps60));
+
+    // Rear 4K sensor supports 1440p and 60 FPS
+    let phone_back = CameraDeviceInfo {
+        id: "0".to_string(),
+        label: "Основная".to_string(),
+        facing: CameraFacing::Back,
+        max_width: Some(3840),
+        max_height: Some(2160),
+        max_fps: Some(60),
+    };
+    assert!(phone_back.supports_resolution(VideoResolutionPreset::P1440));
+    assert_eq!(
+        phone_back.available_camera_resolutions(),
+        vec![
+            VideoResolutionPreset::P480,
+            VideoResolutionPreset::P720,
+            VideoResolutionPreset::P1080,
+            VideoResolutionPreset::P1440,
+        ]
+    );
+
+    // Unknown hardware limits fall back to safe P480..P1080 without unlocking 1440p
+    let unknown_cam = CameraDeviceInfo {
+        id: "web-1".to_string(),
+        label: "Camera".to_string(),
+        facing: CameraFacing::Unknown,
+        max_width: None,
+        max_height: None,
+        max_fps: None,
+    };
+    assert!(unknown_cam.supports_resolution(VideoResolutionPreset::P1080));
+    assert!(!unknown_cam.supports_resolution(VideoResolutionPreset::P1440));
+}

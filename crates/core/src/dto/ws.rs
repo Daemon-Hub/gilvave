@@ -3,7 +3,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     dto::{
         messages::MessageView,
-        voice::{VideoCodecPreference, VoiceParticipantView, VoiceSignalData, VoiceVideoTrackKind},
+        voice::{
+            IceServerConfig, VideoCodecPreference, VideoStreamQuality, VoiceParticipantView,
+            VoiceSignalData, VoiceVideoTrackKind,
+        },
     },
     ids::{ChannelId, MessageId, ServerId, UserId},
 };
@@ -59,6 +62,9 @@ pub enum ServerRecieve {
     VoiceCallMoved {
         channel_id: ChannelId,
     },
+    VoiceRoomReassigned {
+        channel_id: ChannelId,
+    },
     VoiceStateUpdate {
         channel_id: ChannelId,
         user_id: UserId,
@@ -85,6 +91,15 @@ pub enum ServerRecieve {
         user_id: UserId,
         track_kind: VoiceVideoTrackKind,
         codec: VideoCodecPreference,
+    },
+    VoiceStreamQualityUpdate {
+        channel_id: ChannelId,
+        user_id: UserId,
+        track_kind: VoiceVideoTrackKind,
+        quality: VideoStreamQuality,
+    },
+    VoiceIceServers {
+        ice_servers: Vec<IceServerConfig>,
     },
 }
 
@@ -147,6 +162,10 @@ pub enum ServerSend {
     JoinVoiceChannel {
         channel_id: ChannelId,
     },
+    ResumeVoiceChannel {
+        channel_id: ChannelId,
+        session_epoch: u64,
+    },
     LeftVoiceChannel {
         channel_id: ChannelId,
     },
@@ -167,5 +186,10 @@ pub enum ServerSend {
         channel_id: ChannelId,
         is_camera_on: bool,
         is_screen_sharing: bool,
+    },
+    VoiceStreamQualityUpdate {
+        channel_id: ChannelId,
+        track_kind: VoiceVideoTrackKind,
+        quality: VideoStreamQuality,
     },
 }

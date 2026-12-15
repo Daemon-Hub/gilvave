@@ -8,6 +8,7 @@ pub(crate) fn VoiceHeader<F>(
     channel_name: ReadSignal<String>,
     server_name: ReadSignal<String>,
     is_connected: Signal<bool>,
+    is_reconnecting: ReadSignal<bool>,
     on_back: F,
 ) -> View
 where
@@ -15,7 +16,7 @@ where
 {
     view! {
         div(class="voice-header") {
-            button(class="chat-back-btn", on:click=on_back) {
+            button(r#type="button", class="chat-back-btn", on:click=on_back) {
                 svg(
                     xmlns="http://www.w3.org/2000/svg",
                     width="18",
@@ -44,7 +45,9 @@ where
                         ("connected", is_connected.into()).into(),
                     ])
                 ) {
-                    (if is_connected.get() {
+                    (if is_reconnecting.get() {
+                        "Переподключение • Голосовой канал"
+                    } else if is_connected.get() {
                         "Подключено • Голосовой канал"
                     } else {
                         "Голосовой канал"

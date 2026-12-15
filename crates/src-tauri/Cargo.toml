@@ -34,11 +34,10 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 gilvave-core = { path = "../core" }
+gilvave-media-native = { path = "../media-native" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_UI_Shell",
-    "Win32_UI_WindowsAndMessaging",
-    "Win32_Foundation",
 ] }
 

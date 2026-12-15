@@ -1,7 +1,6 @@
-#[cfg(target_os = "windows")]
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use gilvave_media_native::NativeMediaEngine;
 use tauri::Manager;
 use tauri_plugin_tracing::{Builder, LevelFilter, WebviewLayer};
 use tracing_subscriber::{Registry, fmt, layer::SubscriberExt, util::SubscriberInitExt};
@@ -15,8 +14,7 @@ pub type DbState = Arc<Mutex<Option<rusqlite::Connection>>>;
 
 pub struct SharedHttpClient(pub reqwest::Client);
 
-#[cfg(target_os = "windows")]
-static SCREEN_GUARD_ACTIVE: AtomicBool = AtomicBool::new(true);
+pub struct MediaEngineState(pub Arc<NativeMediaEngine>);
 
 #[derive(Debug)]
 pub struct CloseToTrayState(pub std::sync::atomic::AtomicBool);
@@ -55,8 +53,7 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             "quit" => {
-                #[cfg(target_os = "windows")]
-                SCREEN_GUARD_ACTIVE.store(false, Ordering::Relaxed);
+                app.state::<MediaEngineState>().0.disconnect();
                 app.exit(0);
             }
             _ => {}
@@ -99,83 +96,13 @@ fn build_http_client() -> Result<reqwest::Client, reqwest::Error> {
 
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
-fn setup_windows_integration() {
+fn setup_windows_app_id() {
+    use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+    let id: Vec<u16> = "com.gilvave.client\0".encode_utf16().collect();
+    // SAFETY: `id` is a valid null-terminated UTF-16 string that outlives this FFI call.
     unsafe {
-        use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
-        let id: Vec<u16> = "com.gilvave.client\0".encode_utf16().collect();
         let _ = SetCurrentProcessExplicitAppUserModelID(id.as_ptr());
     }
-
-    std::thread::spawn(|| {
-        while SCREEN_GUARD_ACTIVE.load(Ordering::Relaxed) {
-            std::thread::sleep(std::time::Duration::from_millis(250));
-            if !SCREEN_GUARD_ACTIVE.load(Ordering::Relaxed) {
-                break;
-            }
-            unsafe {
-                use windows_sys::Win32::Foundation::{BOOL, HWND, RECT};
-                use windows_sys::Win32::UI::WindowsAndMessaging::{
-                    EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongW, GetWindowRect,
-                    GetWindowTextW, SW_HIDE, SetWindowLongW, ShowWindow, WS_EX_APPWINDOW,
-                    WS_EX_TOOLWINDOW,
-                };
-
-                unsafe extern "system" fn enum_proc(hwnd: HWND, _lparam: isize) -> BOOL {
-                    unsafe {
-                        // Restrict strictly to WebView2/Chromium small floating share bars
-                        let mut class_buf: [u16; 64] = [0; 64];
-                        let class_len = GetClassNameW(hwnd, class_buf.as_mut_ptr(), 64);
-                        if class_len <= 0 {
-                            return 1;
-                        }
-                        let class_name = String::from_utf16_lossy(&class_buf[..class_len as usize]);
-                        if class_name != "Chrome_WidgetWin_1" {
-                            return 1;
-                        }
-
-                        let mut rect = RECT {
-                            left: 0,
-                            top: 0,
-                            right: 0,
-                            bottom: 0,
-                        };
-                        if GetWindowRect(hwnd, &mut rect) == 0 {
-                            return 1;
-                        }
-                        let height = rect.bottom - rect.top;
-                        let width = rect.right - rect.left;
-                        if height <= 0 || height > 120 || width > 720 {
-                            return 1;
-                        }
-
-                        let mut title: [u16; 256] = [0; 256];
-                        let len = GetWindowTextW(hwnd, title.as_mut_ptr(), 256);
-                        if len > 0 {
-                            let text = String::from_utf16_lossy(&title[..len as usize]);
-                            let lower = text.to_lowercase();
-                            let is_share_bar = lower.contains("предоставляет доступ к")
-                                || lower.contains("sharing your screen")
-                                || lower.contains("is sharing a window")
-                                || lower.contains("is sharing a tab");
-                            if is_share_bar {
-                                let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-                                if (ex_style & WS_EX_APPWINDOW) != 0
-                                    || (ex_style & WS_EX_TOOLWINDOW) == 0
-                                {
-                                    let new_style =
-                                        (ex_style & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW;
-                                    SetWindowLongW(hwnd, GWL_EXSTYLE, new_style as i32);
-                                }
-                                ShowWindow(hwnd, SW_HIDE);
-                            }
-                        }
-                    }
-                    1
-                }
-                EnumWindows(Some(enum_proc), 0);
-            }
-        }
-    });
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -197,8 +124,7 @@ pub fn run() {
                     api.prevent_close();
                     let _ = window.hide();
                 } else {
-                    #[cfg(target_os = "windows")]
-                    SCREEN_GUARD_ACTIVE.store(false, Ordering::Relaxed);
+                    window.state::<MediaEngineState>().0.disconnect();
                 }
             }
         })
@@ -223,6 +149,7 @@ pub fn run() {
             };
             app_handle.manage::<DbState>(Arc::new(Mutex::new(db_conn)));
             app_handle.manage(CloseToTrayState::new(true));
+            app_handle.manage(MediaEngineState(NativeMediaEngine::shared()));
 
             let http_client =
                 build_http_client().map_err(|e| format!("Failed to construct HTTP client: {e}"))?;
@@ -237,14 +164,11 @@ pub fn run() {
             }
 
             #[cfg(target_os = "windows")]
-            setup_windows_integration();
+            setup_windows_app_id();
 
             Ok(())
         })
         .run(tauri::generate_context!());
-
-    #[cfg(target_os = "windows")]
-    SCREEN_GUARD_ACTIVE.store(false, Ordering::Relaxed);
 
     if let Err(err) = app_result {
         tracing::error!(?err, "ошибка при запуске приложения Tauri");
