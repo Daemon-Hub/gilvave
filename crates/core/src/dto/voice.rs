@@ -503,3 +503,183 @@ pub struct IceServerConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential: Option<String>,
 }
+
+fn split_ice_url_parts(url: &str) -> Option<(&str, &str, &str)> {
+    let trimmed = url.trim();
+    let colon = trimmed.find(':')?;
+    let scheme = &trimmed[..colon];
+    if !matches!(
+        scheme.to_ascii_lowercase().as_str(),
+        "stun" | "stuns" | "turn" | "turns"
+    ) {
+        return None;
+    }
+    let after_scheme = &trimmed[colon + 1..];
+    let host_end = if after_scheme.starts_with('[') {
+        after_scheme.find(']')? + 1
+    } else {
+        after_scheme
+            .find([':', '?', '/'])
+            .unwrap_or(after_scheme.len())
+    };
+    let host = &after_scheme[..host_end];
+    if host.is_empty() {
+        return None;
+    }
+    let suffix = &after_scheme[host_end..];
+    Some((&trimmed[..=colon], host, suffix))
+}
+
+fn is_non_routable_ice_host(host: &str) -> bool {
+    let bare = host
+        .trim()
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host.trim())
+        .to_ascii_lowercase();
+    if bare.is_empty()
+        || bare == "localhost"
+        || bare.ends_with(".localhost")
+        || bare.ends_with(".internal")
+        || bare.ends_with(".local")
+    {
+        return true;
+    }
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.octets()[0] == 0
+            }
+            std::net::IpAddr::V6(v6) => {
+                if let Some(mapped) = v6.to_ipv4_mapped() {
+                    mapped.is_loopback()
+                        || mapped.is_private()
+                        || mapped.is_link_local()
+                        || mapped.is_unspecified()
+                        || mapped.octets()[0] == 0
+                } else {
+                    let s = v6.segments();
+                    v6.is_loopback()
+                        || v6.is_unspecified()
+                        || (s[0] & 0xfe00) == 0xfc00
+                        || (s[0] & 0xffc0) == 0xfe80
+                }
+            }
+        };
+    }
+    false
+}
+
+fn is_loopback_ice_host(host: &str) -> bool {
+    let bare = host
+        .trim()
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host.trim())
+        .to_ascii_lowercase();
+    if bare == "localhost" || bare.ends_with(".localhost") {
+        return true;
+    }
+    bare.parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Returns `true` only for `turns:` or `turn:...transport=tcp` URLs targeting a public/routable host.
+#[must_use]
+pub fn is_routable_proxy_turn_url(url: &str) -> bool {
+    let Some((scheme_with_colon, host, suffix)) = split_ice_url_parts(url) else {
+        return false;
+    };
+    let scheme = scheme_with_colon.trim_end_matches(':').to_ascii_lowercase();
+    let is_tcp_turn = scheme == "turns"
+        || (scheme == "turn" && suffix.to_ascii_lowercase().contains("transport=tcp"));
+    is_tcp_turn && !is_non_routable_ice_host(host)
+}
+
+/// Replaces loopback ICE hosts (`127.0.0.1`, `localhost`, `[::1]`) with `override_host`,
+/// preserving scheme, port, and query parameters.
+#[must_use]
+pub fn rewrite_loopback_ice_url(url: &str, override_host: &str) -> String {
+    let ov = override_host.trim();
+    if ov.is_empty() {
+        return url.to_string();
+    }
+    let Some((scheme_with_colon, host, suffix)) = split_ice_url_parts(url) else {
+        return url.to_string();
+    };
+    if !is_loopback_ice_host(host) {
+        return url.to_string();
+    }
+    let formatted_override = if ov.contains(':') && !ov.starts_with('[') {
+        format!("[{ov}]")
+    } else {
+        ov.to_string()
+    };
+    format!("{scheme_with_colon}{formatted_override}{suffix}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_routable_proxy_turn_url() {
+        assert!(is_routable_proxy_turn_url("turns:turn.example.com:5349"));
+        assert!(is_routable_proxy_turn_url(
+            "turn:turn.example.com:3478?transport=tcp"
+        ));
+        assert!(is_routable_proxy_turn_url(
+            "TURN:203.0.113.10:3478?transport=TCP"
+        ));
+        assert!(!is_routable_proxy_turn_url(
+            "turn:turn.example.com:3478?transport=udp"
+        ));
+        assert!(!is_routable_proxy_turn_url(
+            "turn:127.0.0.1:3478?transport=tcp"
+        ));
+        assert!(!is_routable_proxy_turn_url("turns:127.0.0.1:5349"));
+        assert!(!is_routable_proxy_turn_url(
+            "turns:10.195.125.61:5349?transport=tcp"
+        ));
+        assert!(!is_routable_proxy_turn_url("turns:localhost:5349"));
+        assert!(!is_routable_proxy_turn_url("turns:[::1]:5349"));
+        assert!(!is_routable_proxy_turn_url("stun:stun.example.com:3478"));
+        assert!(!is_routable_proxy_turn_url("turns::5349"));
+    }
+
+    #[test]
+    fn test_rewrite_loopback_ice_url() {
+        assert_eq!(
+            rewrite_loopback_ice_url("stun:127.0.0.1:3478", "10.195.125.61"),
+            "stun:10.195.125.61:3478"
+        );
+        assert_eq!(
+            rewrite_loopback_ice_url("turn:127.0.0.1:3478?transport=tcp", "10.195.125.61"),
+            "turn:10.195.125.61:3478?transport=tcp"
+        );
+        assert_eq!(
+            rewrite_loopback_ice_url("turns:localhost:5349?transport=tcp", "10.195.125.61"),
+            "turns:10.195.125.61:5349?transport=tcp"
+        );
+        assert_eq!(
+            rewrite_loopback_ice_url("stun:[::1]:3478", "10.195.125.61"),
+            "stun:10.195.125.61:3478"
+        );
+        assert_eq!(
+            rewrite_loopback_ice_url("stun:127.0.0.1:3478", "fd00::1"),
+            "stun:[fd00::1]:3478"
+        );
+        assert_eq!(
+            rewrite_loopback_ice_url("turns:turn.example.com:5349", "10.195.125.61"),
+            "turns:turn.example.com:5349"
+        );
+        assert_eq!(
+            rewrite_loopback_ice_url("stun:127.0.0.1:3478", ""),
+            "stun:127.0.0.1:3478"
+        );
+    }
+}

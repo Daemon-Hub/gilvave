@@ -1,6 +1,7 @@
 //! Profile settings modal container, tabs navigation, and settings state.
 
 pub mod appearance_tab;
+pub mod network_tab;
 pub mod profile_tab;
 pub mod security_tab;
 pub mod system_tab;
@@ -8,6 +9,7 @@ pub mod system_tab;
 use sycamore::{futures::spawn_local_scoped, prelude::*};
 
 use self::appearance_tab::AppearanceTab;
+use self::network_tab::NetworkTab;
 use self::profile_tab::ProfileTab;
 use self::security_tab::SecurityTab;
 use self::system_tab::SystemTab;
@@ -17,7 +19,7 @@ use crate::components::common::{
 };
 use crate::components::features::profile::sessions_tab::SessionsTab;
 use crate::components::ui::icons::{
-    CloseSmallIcon, GearIcon, LockIcon, LogOutIcon, MonitorIcon, PaletteIcon, UserIcon,
+    CloseSmallIcon, GearIcon, GlobeIcon, LockIcon, LogOutIcon, MonitorIcon, PaletteIcon, UserIcon,
 };
 use crate::gateway::service::WsService;
 use crate::http::api::Api;
@@ -29,6 +31,7 @@ enum SettingsTab {
     Profile,
     Appearance,
     System,
+    Network,
     Security,
     Sessions,
 }
@@ -264,6 +267,16 @@ pub fn ProfileSettingsModal() -> View {
                         div(
                             class=classes(vec![
                                 "profile-tab-item".into(),
+                                ("active", { active_tab.get() == SettingsTab::Network }.into()).into(),
+                            ]),
+                            on:click=move |_| active_tab.set(SettingsTab::Network),
+                        ) {
+                            GlobeIcon()
+                            span { "Сеть и прокси" }
+                        }
+                        div(
+                            class=classes(vec![
+                                "profile-tab-item".into(),
                                 ("active", { active_tab.get() == SettingsTab::Security }.into()).into(),
                             ]),
                             on:click=move |_| active_tab.set(SettingsTab::Security),
@@ -310,6 +323,9 @@ pub fn ProfileSettingsModal() -> View {
                             },
                             SettingsTab::System => view! {
                                 SystemTab()
+                            },
+                            SettingsTab::Network => view! {
+                                NetworkTab()
                             },
                             SettingsTab::Security => view! {
                                 SecurityTab(

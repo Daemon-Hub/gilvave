@@ -161,7 +161,96 @@ async fn handle_command_web(args: Value) -> CommandResult {
         | CommandArgs::VoiceSetCodec { .. }
         | CommandArgs::VoiceSetStreamQuality { .. }
         | CommandArgs::VoiceIceRestart => CommandResult::Ok(CommandResponse::VoiceAck),
+        CommandArgs::GetProxySettings => CommandResult::Ok(CommandResponse::ProxySettings(
+            gilvave_core::proxy::ProxySettingsView {
+                mode: gilvave_core::proxy::ProxyMode::System,
+                has_password: false,
+                platform_supported: false,
+                is_active_bridge: false,
+                bridge_port: None,
+            },
+        )),
+        CommandArgs::GetProxyStatus => CommandResult::Ok(CommandResponse::ProxyStatus(
+            gilvave_core::proxy::ProxyStatus::Inactive,
+        )),
+        CommandArgs::SetProxySettings { .. }
+        | CommandArgs::TestProxy { .. }
+        | CommandArgs::RestartApp => CommandResult::Error(ErrorInfo::from_code(
+            ErrorCode::ProxyUnsupportedPlatform,
+            "Настройка прокси недоступна в браузере",
+        )),
     }
+}
+
+pub fn android_proxy_bridge_present() -> bool {
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    let Ok(bridge) = js_sys::Reflect::get(&window, &"__GILVAVE_ANDROID_PROXY__".into()) else {
+        return false;
+    };
+    !bridge.is_undefined() && !bridge.is_null()
+}
+
+pub fn android_proxy_is_supported() -> Option<bool> {
+    call_android_proxy_bool("isSupported", None)
+}
+
+pub fn android_proxy_apply(port: u16) -> bool {
+    call_android_proxy_bool("applyProxy", Some(f64::from(port))).unwrap_or(false)
+}
+
+pub fn android_proxy_direct() -> bool {
+    call_android_proxy_bool("applyDirect", None).unwrap_or(false)
+}
+
+pub fn is_android_webview() -> bool {
+    if !is_tauri() {
+        return false;
+    }
+    web_sys::window()
+        .and_then(|w| w.navigator().user_agent().ok())
+        .is_some_and(|ua| ua.to_ascii_lowercase().contains("android"))
+}
+
+pub fn android_proxy_last_error() -> Option<String> {
+    use wasm_bindgen::JsCast;
+    let window = web_sys::window()?;
+    let bridge = js_sys::Reflect::get(&window, &"__GILVAVE_ANDROID_PROXY__".into()).ok()?;
+    if bridge.is_undefined() || bridge.is_null() {
+        return None;
+    }
+    let func_val = js_sys::Reflect::get(&bridge, &"getLastError".into()).ok()?;
+    let func = func_val.dyn_ref::<js_sys::Function>()?;
+    let res = func.call0(&bridge).ok()?;
+    let s = res.as_string()?;
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+pub fn android_proxy_clear() -> bool {
+    call_android_proxy_bool("clearProxy", None).unwrap_or(false)
+}
+
+fn call_android_proxy_bool(method: &str, arg: Option<f64>) -> Option<bool> {
+    use wasm_bindgen::JsCast;
+    let window = web_sys::window()?;
+    let bridge = js_sys::Reflect::get(&window, &"__GILVAVE_ANDROID_PROXY__".into()).ok()?;
+    if bridge.is_undefined() || bridge.is_null() {
+        return None;
+    }
+    let func_val = js_sys::Reflect::get(&bridge, &method.into()).ok()?;
+    let func = func_val.dyn_ref::<js_sys::Function>()?;
+    let res = match arg {
+        Some(v) => func.call1(&bridge, &wasm_bindgen::JsValue::from_f64(v)),
+        None => func.call0(&bridge),
+    }
+    .ok()?;
+    res.as_bool()
 }
 
 pub fn get_local_offset() -> time::UtcOffset {

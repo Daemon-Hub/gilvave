@@ -31,8 +31,24 @@ pub fn App() -> View {
     };
     let connectivity = ConnectivityContext {
         status: create_signal(initial_status),
+        proxy_mode: create_signal(gilvave_core::proxy::ProxyMode::System),
+        proxy_status: create_signal(gilvave_core::proxy::ProxyStatus::Inactive),
     };
     provide_context(connectivity);
+
+    if is_tauri() {
+        let proxy_status_sig = connectivity.proxy_status;
+        wasm_bindgen_futures::spawn_local(async move {
+            use futures_util::StreamExt;
+            if let Ok(mut stream) =
+                tauri_sys::event::listen::<gilvave_core::proxy::ProxyStatus>("proxy://status").await
+            {
+                while let Some(ev) = stream.next().await {
+                    proxy_status_sig.set(ev.payload);
+                }
+            }
+        });
+    }
 
     let context_menu_ctx = ContextMenuContext::new();
     provide_context(context_menu_ctx);
@@ -178,8 +194,46 @@ pub fn App() -> View {
             }
         }
 
-        // Check if saved authentication tokens exist (in desktop/mobile keyring)
+        // Check saved proxy settings and auth tokens before the first network request
         if is_tauri() {
+            if let gilvave_core::dto::command::CommandResult::Ok(
+                gilvave_core::dto::command::CommandResponse::ProxySettings(view),
+            ) = crate::utils::invoke_command(
+                gilvave_core::dto::command::CommandArgs::GetProxySettings.to_json(),
+            )
+            .await
+            {
+                crate::voice::VoiceManager::set_proxy_policy(&view.mode);
+                if crate::utils::android_proxy_bridge_present() {
+                    let applied = match (&view.mode, view.bridge_port) {
+                        (gilvave_core::proxy::ProxyMode::Manual(_), Some(port)) => {
+                            crate::utils::android_proxy_apply(port)
+                        }
+                        (gilvave_core::proxy::ProxyMode::Direct, _) => {
+                            crate::utils::android_proxy_direct()
+                        }
+                        _ => crate::utils::android_proxy_clear(),
+                    };
+                    if !applied {
+                        let detail = crate::utils::android_proxy_last_error()
+                            .unwrap_or_else(|| "unknown WebView ProxyController error".to_string());
+                        web_sys::console::warn_1(
+                            &format!("[APP] Android WebView proxy apply failed: {detail}").into(),
+                        );
+                    }
+                }
+                connectivity.proxy_mode.set(view.mode);
+            }
+            if let gilvave_core::dto::command::CommandResult::Ok(
+                gilvave_core::dto::command::CommandResponse::ProxyStatus(st),
+            ) = crate::utils::invoke_command(
+                gilvave_core::dto::command::CommandArgs::GetProxyStatus.to_json(),
+            )
+            .await
+            {
+                connectivity.proxy_status.set(st);
+            }
+
             let token = Api::fetch_access_token().await;
             if token.is_empty() {
                 screen_wrapper.set(ActiveScreen::Login);

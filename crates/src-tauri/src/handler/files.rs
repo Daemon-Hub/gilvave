@@ -5,350 +5,23 @@ use gilvave_core::{
     dto::command::{CommandArgs, CommandResponse, CommandResult},
     error::{ErrorCode, ErrorInfo},
     files::{MAX_FILE_SIZE_BYTES, is_same_http_origin},
-    security::{get_access_token, get_refresh_token, set_access_token, set_refresh_token},
-    settings::collect_device_info,
+    security::get_access_token,
 };
-use tauri::{Manager, State, WebviewWindow};
+use tauri::{Manager, WebviewWindow};
 
-use crate::{DbState, MediaEngineState, SharedHttpClient};
+use crate::DbState;
+
+use super::read_token_sync;
 
 const MAX_IPC_MEDIA_BYTES: u64 = 10 * 1024 * 1024;
 
-async fn run_db<F>(db: DbState, op_name: &'static str, f: F) -> CommandResult
-where
-    F: FnOnce(&mut rusqlite::Connection) -> Result<CommandResponse, String> + Send + 'static,
-{
-    match tokio::task::spawn_blocking(move || {
-        let mut guard = db
-            .lock()
-            .map_err(|_| format!("{op_name}: database mutex poisoned"))?;
-        match *guard {
-            Some(ref mut conn) => f(conn),
-            None => Err(format!("{op_name}: offline cache unavailable")),
-        }
-    })
-    .await
-    {
-        Ok(Ok(resp)) => CommandResult::Ok(resp),
-        Ok(Err(msg)) => {
-            CommandResult::Error(ErrorInfo::from_code(ErrorCode::CommandExecutionFailed, msg))
-        }
-        Err(join_err) => CommandResult::Error(ErrorInfo::from_code(
-            ErrorCode::CommandExecutionFailed,
-            format!("{op_name} task failed: {join_err}"),
-        )),
-    }
-}
-
-async fn run_db_optional_read<F>(
-    db: DbState,
-    op_name: &'static str,
-    empty_fallback: fn() -> CommandResponse,
-    f: F,
-) -> CommandResult
-where
-    F: FnOnce(&rusqlite::Connection) -> Result<CommandResponse, String> + Send + 'static,
-{
-    match tokio::task::spawn_blocking(move || {
-        let guard = db
-            .lock()
-            .map_err(|_| format!("{op_name}: database mutex poisoned"))?;
-        match *guard {
-            Some(ref conn) => f(conn),
-            None => Ok(empty_fallback()),
-        }
-    })
-    .await
-    {
-        Ok(Ok(resp)) => CommandResult::Ok(resp),
-        Ok(Err(msg)) => {
-            CommandResult::Error(ErrorInfo::from_code(ErrorCode::CommandExecutionFailed, msg))
-        }
-        Err(join_err) => CommandResult::Error(ErrorInfo::from_code(
-            ErrorCode::CommandExecutionFailed,
-            format!("{op_name} task failed: {join_err}"),
-        )),
-    }
-}
-
-fn read_token_sync(
-    db: &DbState,
-    db_key: &str,
-    keyring_fn: fn() -> Result<String, String>,
-) -> String {
-    if let Ok(guard) = db.lock()
-        && let Some(ref conn) = *guard
-    {
-        match crate::database::get_token(conn, db_key) {
-            Ok(Some(t)) if !t.is_empty() => return t,
-            Ok(_) => {}
-            Err(err) => tracing::warn!(?err, db_key, "Failed reading token from SQLite"),
-        }
-    }
-
-    match keyring_fn() {
-        Ok(t) => t,
-        Err(err) => {
-            tracing::warn!(?err, db_key, "Failed reading token from OS keyring");
-            String::new()
-        }
-    }
-}
-
-fn store_token_sync(
-    db: &DbState,
-    db_key: &str,
-    token: &str,
-    keyring_fn: fn(&str) -> Result<(), String>,
-) {
-    if let Err(err) = keyring_fn(token) {
-        tracing::warn!(?err, db_key, "Failed updating token in OS keyring");
-    }
-    if let Ok(guard) = db.lock()
-        && let Some(ref conn) = *guard
-        && let Err(err) = crate::database::set_token(conn, db_key, token)
-    {
-        tracing::warn!(?err, db_key, "Failed updating token in SQLite");
-    }
-}
-
-#[tauri::command]
-pub async fn handle_command(
-    window: WebviewWindow,
+pub(super) async fn handle_file_command(
     command: CommandArgs,
-    db: State<'_, DbState>,
-    http: State<'_, SharedHttpClient>,
-    media: State<'_, MediaEngineState>,
-) -> Result<CommandResult, ()> {
-    let db_arc = db.inner().clone();
-    let http_client = http.0.clone();
-
-    Ok(match command {
-        CommandArgs::GetAccessToken => {
-            let token = tokio::task::spawn_blocking(move || {
-                read_token_sync(&db_arc, "access_token", get_access_token)
-            })
-            .await
-            .unwrap_or_default();
-            CommandResult::Ok(CommandResponse::GetAccessToken(token))
-        }
-        CommandArgs::GetRefreshToken => {
-            let token = tokio::task::spawn_blocking(move || {
-                read_token_sync(&db_arc, "refresh_token", get_refresh_token)
-            })
-            .await
-            .unwrap_or_default();
-            CommandResult::Ok(CommandResponse::GetRefreshToken(token))
-        }
-        CommandArgs::SetAccessToken { token } => {
-            let _ = tokio::task::spawn_blocking(move || {
-                store_token_sync(&db_arc, "access_token", &token, set_access_token);
-            })
-            .await;
-            CommandResult::Ok(CommandResponse::SetAccessToken)
-        }
-        CommandArgs::SetRefreshToken { token } => {
-            let _ = tokio::task::spawn_blocking(move || {
-                store_token_sync(&db_arc, "refresh_token", &token, set_refresh_token);
-            })
-            .await;
-            CommandResult::Ok(CommandResponse::SetRefreshToken)
-        }
-        CommandArgs::GetDeviceInfo => {
-            CommandResult::Ok(CommandResponse::GetDeviceInfo(collect_device_info()))
-        }
-        CommandArgs::WindowMinimize => {
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            let _ = window.minimize();
-            CommandResult::Ok(CommandResponse::WindowMinimize)
-        }
-        CommandArgs::WindowToggleMaximize => {
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            if window.is_maximized().unwrap_or(false) {
-                let _ = window.unmaximize();
-            } else {
-                let _ = window.maximize();
-            }
-            CommandResult::Ok(CommandResponse::WindowToggleMaximize)
-        }
-        CommandArgs::WindowClose => {
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            {
-                let state = window.state::<crate::CloseToTrayState>();
-                if state.0.load(std::sync::atomic::Ordering::Relaxed) {
-                    let _ = window.hide();
-                } else {
-                    let _ = window.close();
-                }
-            }
-            CommandResult::Ok(CommandResponse::WindowClose)
-        }
-        CommandArgs::GetCloseToTray => {
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            {
-                let state = window.state::<crate::CloseToTrayState>();
-                CommandResult::Ok(CommandResponse::GetCloseToTray(
-                    state.0.load(std::sync::atomic::Ordering::Relaxed),
-                ))
-            }
-            #[cfg(any(target_os = "android", target_os = "ios"))]
-            {
-                CommandResult::Ok(CommandResponse::GetCloseToTray(false))
-            }
-        }
-        CommandArgs::SetCloseToTray { enabled } => {
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            {
-                let state = window.state::<crate::CloseToTrayState>();
-                state.0.store(enabled, std::sync::atomic::Ordering::Relaxed);
-            }
-            let _ = enabled;
-            CommandResult::Ok(CommandResponse::SetCloseToTray)
-        }
-        CommandArgs::WindowStartDragging => {
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            let _ = window.start_dragging();
-            CommandResult::Ok(CommandResponse::WindowStartDragging)
-        }
-        CommandArgs::OpenDevTools => {
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            if window.is_devtools_open() {
-                window.close_devtools();
-            } else {
-                window.open_devtools();
-            }
-            CommandResult::Ok(CommandResponse::OpenDevTools)
-        }
-        CommandArgs::GetCachedMessages {
-            channel_id,
-            limit,
-            before,
-        } => {
-            run_db_optional_read(
-                db_arc,
-                "get_cached_messages",
-                || CommandResponse::GetCachedMessages(Vec::new()),
-                move |conn| {
-                    crate::database::get_cached_messages(conn, channel_id, limit, before)
-                        .map(CommandResponse::GetCachedMessages)
-                        .map_err(|e| format!("Failed to get cached messages: {e}"))
-                },
-            )
-            .await
-        }
-        CommandArgs::SyncCachedMessages {
-            channel_id,
-            messages,
-        } => {
-            run_db(db_arc, "sync_cached_messages", move |conn| {
-                crate::database::sync_cached_messages(conn, channel_id, &messages)
-                    .map(|()| CommandResponse::SyncCachedMessages)
-                    .map_err(|e| format!("Failed to sync cached messages: {e}"))
-            })
-            .await
-        }
-        CommandArgs::SaveCachedMessage { message } => {
-            run_db(db_arc, "save_cached_message", move |conn| {
-                crate::database::save_cached_message(conn, &message)
-                    .map(|()| CommandResponse::SaveCachedMessage)
-                    .map_err(|e| format!("Failed to save cached message: {e}"))
-            })
-            .await
-        }
-        CommandArgs::UpdateCachedMessage {
-            id,
-            content,
-            edited,
-        } => {
-            run_db(db_arc, "update_cached_message", move |conn| {
-                crate::database::update_cached_message(conn, id, &content, edited)
-                    .map(|()| CommandResponse::UpdateCachedMessage)
-                    .map_err(|e| format!("Failed to update cached message: {e}"))
-            })
-            .await
-        }
-        CommandArgs::DeleteCachedMessage { id } => {
-            run_db(db_arc, "delete_cached_message", move |conn| {
-                crate::database::delete_cached_message(conn, id)
-                    .map(|()| CommandResponse::DeleteCachedMessage)
-                    .map_err(|e| format!("Failed to delete cached message: {e}"))
-            })
-            .await
-        }
-        CommandArgs::ClearCachedMessages { channel_id } => {
-            run_db(db_arc, "clear_cached_messages", move |conn| {
-                crate::database::clear_cached_channel_messages(conn, channel_id)
-                    .map(|()| CommandResponse::ClearCachedMessages)
-                    .map_err(|e| format!("Failed to clear cached messages: {e}"))
-            })
-            .await
-        }
-        CommandArgs::GetCachedServers => {
-            run_db_optional_read(
-                db_arc,
-                "get_cached_servers",
-                || CommandResponse::GetCachedServers(Vec::new()),
-                move |conn| {
-                    crate::database::get_cached_servers(conn)
-                        .map(CommandResponse::GetCachedServers)
-                        .map_err(|e| format!("Failed to get cached servers: {e}"))
-                },
-            )
-            .await
-        }
-        CommandArgs::SyncCachedServers { servers } => {
-            run_db(db_arc, "sync_cached_servers", move |conn| {
-                crate::database::sync_cached_servers(conn, &servers)
-                    .map(|()| CommandResponse::SyncCachedServers)
-                    .map_err(|e| format!("Failed to sync cached servers: {e}"))
-            })
-            .await
-        }
-        CommandArgs::GetCachedChannels { server_id } => {
-            run_db_optional_read(
-                db_arc,
-                "get_cached_channels",
-                || CommandResponse::GetCachedChannels(Vec::new()),
-                move |conn| {
-                    crate::database::get_cached_channels(conn, server_id)
-                        .map(CommandResponse::GetCachedChannels)
-                        .map_err(|e| format!("Failed to get cached channels: {e}"))
-                },
-            )
-            .await
-        }
-        CommandArgs::SyncCachedChannels {
-            server_id,
-            channels,
-        } => {
-            run_db(db_arc, "sync_cached_channels", move |conn| {
-                crate::database::sync_cached_channels(conn, server_id, &channels)
-                    .map(|()| CommandResponse::SyncCachedChannels)
-                    .map_err(|e| format!("Failed to sync cached channels: {e}"))
-            })
-            .await
-        }
-        CommandArgs::GetCachedFriends => {
-            run_db_optional_read(
-                db_arc,
-                "get_cached_friends",
-                || CommandResponse::GetCachedFriends(Vec::new()),
-                move |conn| {
-                    crate::database::get_cached_friends(conn)
-                        .map(CommandResponse::GetCachedFriends)
-                        .map_err(|e| format!("Failed to get cached friends: {e}"))
-                },
-            )
-            .await
-        }
-        CommandArgs::SyncCachedFriends { friends } => {
-            run_db(db_arc, "sync_cached_friends", move |conn| {
-                crate::database::sync_cached_friends(conn, &friends)
-                    .map(|()| CommandResponse::SyncCachedFriends)
-                    .map_err(|e| format!("Failed to sync cached friends: {e}"))
-            })
-            .await
-        }
+    window: &WebviewWindow,
+    db_arc: DbState,
+    http_client: &reqwest::Client,
+) -> CommandResult {
+    match command {
         CommandArgs::SaveCachedFile {
             file_id,
             filename,
@@ -357,13 +30,13 @@ pub async fn handle_command(
             let safe_fid = match sanitize_file_id(&file_id) {
                 Ok(id) => id,
                 Err(msg) => {
-                    return Ok(CommandResult::Error(ErrorInfo::from_code(
+                    return CommandResult::Error(ErrorInfo::from_code(
                         ErrorCode::CommandExecutionFailed,
                         msg,
-                    )));
+                    ));
                 }
             };
-            let media_dir = get_media_cache_dir(&window);
+            let media_dir = get_media_cache_dir(window);
             let file_path = get_cache_file_path(&media_dir, &safe_fid, &filename);
             let token = tokio::task::spawn_blocking(move || {
                 read_token_sync(&db_arc, "access_token", get_access_token)
@@ -372,7 +45,7 @@ pub async fn handle_command(
             .unwrap_or_default();
 
             if let Err(e) =
-                ensure_file_downloaded(&http_client, &file_path, &safe_fid, download_url, &token)
+                ensure_file_downloaded(http_client, &file_path, &safe_fid, download_url, &token)
                     .await
             {
                 tracing::warn!(?e, "Failed caching file");
@@ -387,20 +60,20 @@ pub async fn handle_command(
             let safe_fid = match sanitize_file_id(&file_id) {
                 Ok(id) => id,
                 Err(msg) => {
-                    return Ok(CommandResult::Error(ErrorInfo::from_code(
+                    return CommandResult::Error(ErrorInfo::from_code(
                         ErrorCode::CommandExecutionFailed,
                         msg,
-                    )));
+                    ));
                 }
             };
             let effective_filename = infer_effective_filename(&filename, download_url.as_deref());
             let safe_eff = sanitize_single_filename(&effective_filename);
             let safe_raw = sanitize_single_filename(&filename);
-            let media_dir = get_media_cache_dir(&window);
+            let media_dir = get_media_cache_dir(window);
             let file_path = get_cache_file_path(&media_dir, &safe_fid, &effective_filename);
 
             #[cfg(not(target_os = "android"))]
-            let primary_dir = get_desktop_downloads_dir(&window);
+            let primary_dir = get_desktop_downloads_dir(window);
             #[cfg(target_os = "android")]
             let primary_dir = get_android_downloads_dir();
 
@@ -428,7 +101,7 @@ pub async fn handle_command(
                 .await
                 .unwrap_or_default();
                 let _ = ensure_file_downloaded(
-                    &http_client,
+                    http_client,
                     &file_path,
                     &safe_fid,
                     download_url,
@@ -454,29 +127,29 @@ pub async fn handle_command(
             let safe_fid = match sanitize_file_id(&file_id) {
                 Ok(id) => id,
                 Err(msg) => {
-                    return Ok(CommandResult::Error(ErrorInfo::from_code(
+                    return CommandResult::Error(ErrorInfo::from_code(
                         ErrorCode::CommandExecutionFailed,
                         msg,
-                    )));
+                    ));
                 }
             };
             let safe_name = match sanitize_single_filename(&filename) {
                 Some(name) => name,
                 None => {
-                    return Ok(CommandResult::Error(ErrorInfo::from_code(
+                    return CommandResult::Error(ErrorInfo::from_code(
                         ErrorCode::CommandExecutionFailed,
                         "Invalid filename rejected".to_string(),
-                    )));
+                    ));
                 }
             };
 
             #[cfg(not(target_os = "android"))]
-            let primary_dir = get_desktop_downloads_dir(&window);
+            let primary_dir = get_desktop_downloads_dir(window);
             #[cfg(target_os = "android")]
             let primary_dir = get_android_downloads_dir();
 
             let file_path = primary_dir.join(&safe_name);
-            let media_dir = get_media_cache_dir(&window);
+            let media_dir = get_media_cache_dir(window);
             let cached_path = get_cache_file_path(&media_dir, &safe_fid, &safe_name);
 
             let fp_c = file_path.clone();
@@ -498,13 +171,13 @@ pub async fn handle_command(
             .unwrap_or_default();
 
             if let Err(e) =
-                ensure_file_downloaded(&http_client, &file_path, &safe_fid, download_url, &token)
+                ensure_file_downloaded(http_client, &file_path, &safe_fid, download_url, &token)
                     .await
             {
-                return Ok(CommandResult::Error(ErrorInfo::from_code(
+                return CommandResult::Error(ErrorInfo::from_code(
                     ErrorCode::CommandExecutionFailed,
                     format!("Failed to open file: {e}"),
-                )));
+                ));
             }
 
             let fp_after = file_path.clone();
@@ -537,29 +210,29 @@ pub async fn handle_command(
             let safe_fid = match sanitize_file_id(&file_id) {
                 Ok(id) => id,
                 Err(msg) => {
-                    return Ok(CommandResult::Error(ErrorInfo::from_code(
+                    return CommandResult::Error(ErrorInfo::from_code(
                         ErrorCode::CommandExecutionFailed,
                         msg,
-                    )));
+                    ));
                 }
             };
             let safe_name = match sanitize_single_filename(&filename) {
                 Some(name) => name,
                 None => {
-                    return Ok(CommandResult::Error(ErrorInfo::from_code(
+                    return CommandResult::Error(ErrorInfo::from_code(
                         ErrorCode::CommandExecutionFailed,
                         "Invalid filename rejected".to_string(),
-                    )));
+                    ));
                 }
             };
 
             #[cfg(not(target_os = "android"))]
-            let target_dir = get_desktop_downloads_dir(&window);
+            let target_dir = get_desktop_downloads_dir(window);
             #[cfg(target_os = "android")]
             let target_dir = get_android_downloads_dir();
 
             let file_path = target_dir.join(&safe_name);
-            let media_dir = get_media_cache_dir(&window);
+            let media_dir = get_media_cache_dir(window);
             let cached_path = get_cache_file_path(&media_dir, &safe_fid, &safe_name);
 
             let fp_c = file_path.clone();
@@ -581,13 +254,13 @@ pub async fn handle_command(
             .unwrap_or_default();
 
             if let Err(e) =
-                ensure_file_downloaded(&http_client, &file_path, &safe_fid, download_url, &token)
+                ensure_file_downloaded(http_client, &file_path, &safe_fid, download_url, &token)
                     .await
             {
-                return Ok(CommandResult::Error(ErrorInfo::from_code(
+                return CommandResult::Error(ErrorInfo::from_code(
                     ErrorCode::CommandExecutionFailed,
                     format!("Failed to save file to Downloads: {e}"),
-                )));
+                ));
             }
 
             let fp_after = file_path.clone();
@@ -603,123 +276,8 @@ pub async fn handle_command(
                 file_path.display().to_string(),
             ))
         }
-        CommandArgs::VoiceGetCapabilities => {
-            CommandResult::Ok(CommandResponse::VoiceCapabilities(media.0.capability()))
-        }
-        CommandArgs::VoiceListCaptureTargets => {
-            let engine = std::sync::Arc::clone(&media.0);
-            match tokio::task::spawn_blocking(move || engine.list_capture_targets()).await {
-                Ok(Ok(targets)) => CommandResult::Ok(CommandResponse::VoiceCaptureTargets(targets)),
-                Ok(Err(err)) => CommandResult::Error(ErrorInfo::from_code(
-                    ErrorCode::CommandExecutionFailed,
-                    err.to_string(),
-                )),
-                Err(err) => CommandResult::Error(ErrorInfo::from_code(
-                    ErrorCode::CommandExecutionFailed,
-                    format!("Capture target enumeration failed: {err}"),
-                )),
-            }
-        }
-        CommandArgs::VoiceConnect {
-            channel_id,
-            ice_servers,
-            muted,
-            deafened,
-        } => {
-            media.0.set_muted(muted);
-            media.0.set_deafened(deafened);
-            match media.0.connect(channel_id, ice_servers) {
-                Ok(()) => CommandResult::Ok(CommandResponse::VoiceAck),
-                Err(err) => CommandResult::Error(ErrorInfo::from_code(
-                    ErrorCode::CommandExecutionFailed,
-                    err.to_string(),
-                )),
-            }
-        }
-        CommandArgs::VoiceDisconnect => {
-            media.0.disconnect();
-            CommandResult::Ok(CommandResponse::VoiceAck)
-        }
-        CommandArgs::VoiceHandleSignal { channel_id, signal } => {
-            match media.0.handle_signal(channel_id, signal) {
-                Ok(()) => CommandResult::Ok(CommandResponse::VoiceAck),
-                Err(err) => CommandResult::Error(ErrorInfo::from_code(
-                    ErrorCode::CommandExecutionFailed,
-                    err.to_string(),
-                )),
-            }
-        }
-        CommandArgs::VoiceSetMuted { muted } => {
-            media.0.set_muted(muted);
-            CommandResult::Ok(CommandResponse::VoiceAck)
-        }
-        CommandArgs::VoiceSetDeafened { deafened } => {
-            media.0.set_deafened(deafened);
-            CommandResult::Ok(CommandResponse::VoiceAck)
-        }
-        CommandArgs::VoiceSetRemoteVolume { user_id, volume } => {
-            media.0.set_participant_volume(user_id, volume);
-            CommandResult::Ok(CommandResponse::VoiceAck)
-        }
-        CommandArgs::VoiceSetCamera { enabled, codec, .. } => {
-            media.0.set_video_codec(codec);
-            match media.0.toggle_camera(enabled) {
-                Ok(()) => CommandResult::Ok(CommandResponse::VoiceAck),
-                Err(err) => CommandResult::Error(ErrorInfo::from_code(
-                    ErrorCode::CommandExecutionFailed,
-                    err.to_string(),
-                )),
-            }
-        }
-        CommandArgs::VoiceStartScreenShare {
-            target_id,
-            include_audio,
-            codec,
-            quality,
-        } => {
-            media.0.set_video_codec(codec);
-            let engine = std::sync::Arc::clone(&media.0);
-            match tokio::task::spawn_blocking(move || {
-                engine.start_screen_share(target_id, include_audio, Some(quality))
-            })
-            .await
-            {
-                Ok(Ok(info)) => CommandResult::Ok(CommandResponse::VoiceNativeScreenStarted(info)),
-                Ok(Err(err)) => CommandResult::Error(ErrorInfo::from_code(
-                    ErrorCode::CommandExecutionFailed,
-                    err.to_string(),
-                )),
-                Err(err) => CommandResult::Error(ErrorInfo::from_code(
-                    ErrorCode::CommandExecutionFailed,
-                    format!("Native screen share task failed: {err}"),
-                )),
-            }
-        }
-        CommandArgs::VoiceStopScreenShare => {
-            let engine = std::sync::Arc::clone(&media.0);
-            let _ = tokio::task::spawn_blocking(move || engine.stop_screen_share()).await;
-            CommandResult::Ok(CommandResponse::VoiceAck)
-        }
-        CommandArgs::VoiceSetScreenAudio { enabled } => {
-            media.0.set_screen_audio(enabled);
-            CommandResult::Ok(CommandResponse::VoiceAck)
-        }
-        CommandArgs::VoiceSetCodec { codec } => {
-            media.0.set_video_codec(codec);
-            CommandResult::Ok(CommandResponse::VoiceAck)
-        }
-        CommandArgs::VoiceSetStreamQuality {
-            track_kind,
-            quality,
-        } => match media.0.set_stream_quality(track_kind, quality) {
-            Ok(()) => CommandResult::Ok(CommandResponse::VoiceAck),
-            Err(err) => CommandResult::Error(ErrorInfo::from_code(
-                ErrorCode::CommandExecutionFailed,
-                err.to_string(),
-            )),
-        },
-        CommandArgs::VoiceIceRestart => CommandResult::Ok(CommandResponse::VoiceAck),
-    })
+        _ => unreachable!("non-file command routed to handle_file_command"),
+    }
 }
 
 fn sanitize_file_id(file_id: &str) -> Result<String, String> {
@@ -865,6 +423,8 @@ fn open_with_system_fallback(path_str: &str) {
     {
         let _ = std::process::Command::new("xdg-open").arg(path_str).spawn();
     }
+    #[cfg(target_os = "android")]
+    let _ = path_str;
 }
 
 fn get_media_cache_dir(window: &WebviewWindow) -> PathBuf {

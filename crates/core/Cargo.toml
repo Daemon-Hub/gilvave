@@ -8,7 +8,9 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
+idna = "1.1.0"
 uuid = { version = "1.29.2", features = ["js", "serde", "v4", "v5", "v7"] }
+zeroize = { version = "1.9.1", features = ["derive"] }
 
 serde.workspace = true
 serde_json.workspace = true

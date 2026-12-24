@@ -25,6 +25,7 @@ pub fn VoiceChannelArea() -> View {
     let user_profile = use_context::<UserProfileContext>();
     let voice_context = use_context::<VoiceContext>();
     let modal_context = use_context::<UiModalContext>();
+    let show_proxy_voice_warn = create_signal(false);
 
     let is_connected = create_signal(false);
     let is_reconnecting = create_memo(move || {
@@ -64,10 +65,16 @@ pub fn VoiceChannelArea() -> View {
         channel_context.current.set(None);
     };
 
-    let on_connect = move |_| {
+    let start_voice_connect = move |allow_direct_media: bool| {
         if let Some(ch) = channel_context.current.get_clone() {
             wasm_bindgen_futures::spawn_local(async move {
-                if let Err(e) = VoiceManager::connect(ch.id, voice_context, user_profile).await {
+                let res = if allow_direct_media {
+                    VoiceManager::connect_allowing_direct_media(ch.id, voice_context, user_profile)
+                        .await
+                } else {
+                    VoiceManager::connect(ch.id, voice_context, user_profile).await
+                };
+                if let Err(e) = res {
                     web_sys::console::error_1(&format!("[VOICE] Connect error: {e}").into());
                     show_toast(
                         &modal_context,
@@ -77,6 +84,22 @@ pub fn VoiceChannelArea() -> View {
                 }
             });
         }
+    };
+
+    let on_connect = move |_| {
+        if VoiceManager::needs_direct_media_confirmation() {
+            show_proxy_voice_warn.set(true);
+            return;
+        }
+        if VoiceManager::will_use_direct_media_under_proxy() {
+            show_toast(
+                &modal_context,
+                false,
+                "TURN-сервер для прокси недоступен: медиатрафик звонка идёт напрямую по UDP."
+                    .into(),
+            );
+        }
+        start_voice_connect(false);
     };
 
     let on_disconnect = move |_| {
@@ -232,6 +255,47 @@ pub fn VoiceChannelArea() -> View {
             }
 
             CapturePickerModal()
+
+            (if show_proxy_voice_warn.get() {
+                view! {
+                    div(
+                        class="island-confirm-overlay",
+                        on:click=move |e: web_sys::MouseEvent| {
+                            e.stop_propagation();
+                            show_proxy_voice_warn.set(false);
+                        },
+                    ) {
+                        div(
+                            class="island-confirm-card",
+                            on:click=move |e: web_sys::MouseEvent| e.stop_propagation(),
+                        ) {
+                            div(class="island-confirm-header") {
+                                span(class="island-confirm-title") { "Предупреждение о прокси в голосовом звонке" }
+                            }
+                            p(class="island-confirm-desc") {
+                                "Включён строгий режим прокси, но голосовой и видео-трафик WebRTC не может пройти через прокси (на Android WebView или без внешнего TURN-сервера TCP/TLS). При подключении медиатрафик пойдёт напрямую по UDP, что может раскрыть ваш IP-адрес."
+                            }
+                            div(class="island-confirm-actions") {
+                                button(
+                                    r#type="button",
+                                    class="island-confirm-btn cancel-btn",
+                                    on:click=move |_| show_proxy_voice_warn.set(false),
+                                ) { "Отмена" }
+                                button(
+                                    r#type="button",
+                                    class="island-confirm-btn danger-btn",
+                                    on:click=move |_| {
+                                        show_proxy_voice_warn.set(false);
+                                        start_voice_connect(true);
+                                    },
+                                ) { "Подключиться напрямую (UDP)" }
+                            }
+                        }
+                    }
+                }
+            } else {
+                view! {}
+            })
         }
     }
 }

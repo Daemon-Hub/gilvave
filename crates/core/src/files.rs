@@ -256,6 +256,117 @@ pub fn is_same_http_origin(candidate_url: &str, base_url: &str) -> bool {
     }
 }
 
+fn is_local_or_private_host(host: &str) -> bool {
+    let bare = host
+        .trim()
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host.trim())
+        .to_ascii_lowercase();
+
+    if bare == "localhost"
+        || bare.ends_with(".localhost")
+        || bare.ends_with(".internal")
+        || bare.ends_with(".local")
+    {
+        return true;
+    }
+
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.octets()[0] == 0
+            }
+            std::net::IpAddr::V6(v6) => {
+                if let Some(mapped) = v6.to_ipv4_mapped() {
+                    mapped.is_loopback()
+                        || mapped.is_private()
+                        || mapped.is_link_local()
+                        || mapped.is_unspecified()
+                        || mapped.octets()[0] == 0
+                } else {
+                    let s = v6.segments();
+                    v6.is_loopback()
+                        || v6.is_unspecified()
+                        || (s[0] & 0xfe00) == 0xfc00
+                        || (s[0] & 0xffc0) == 0xfe80
+                }
+            }
+        };
+    }
+
+    false
+}
+
+fn extract_uuid_from_files_path(path: &str) -> Option<FileId> {
+    let after = path.strip_prefix("/files/")?;
+    let stem = after.split(['/', '?', '#', '.']).next()?;
+    if stem.len() == 36 {
+        stem.parse::<FileId>().ok()
+    } else {
+        None
+    }
+}
+
+/// Rewrites internal/dev `/files/<uuid>` references to `base_http_url/files/<uuid>`
+/// while leaving `data:`, `blob:`, and unrelated public third-party URLs untouched.
+#[must_use]
+pub fn canonicalize_media_url(url: &str, base_http_url: &str) -> String {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("data:") || lower.starts_with("blob:") {
+        return trimmed.to_string();
+    }
+
+    let base = base_http_url.trim_end_matches('/');
+
+    if let Some(fid_raw) = trimmed
+        .strip_prefix("file_id:")
+        .or_else(|| trimmed.strip_prefix("file:"))
+    {
+        let clean = fid_raw.trim();
+        let candidate = clean.get(..36).unwrap_or(clean);
+        if let Ok(fid) = candidate.parse::<FileId>() {
+            return format!("{base}/files/{fid}");
+        }
+        return trimmed.to_string();
+    }
+
+    if trimmed.starts_with('/') && !trimmed.starts_with("//") {
+        if let Some(fid) = extract_uuid_from_files_path(trimmed) {
+            return format!("{base}/files/{fid}");
+        }
+        return format!("{base}{trimmed}");
+    }
+
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        let Some((_, host, _)) = parse_http_origin(trimmed) else {
+            return trimmed.to_string();
+        };
+        let Some((_, rest)) = trimmed.split_once("://") else {
+            return trimmed.to_string();
+        };
+        let path_start = rest.find('/').unwrap_or(rest.len());
+        let path = &rest[path_start..];
+        if let Some(fid) = extract_uuid_from_files_path(path)
+            && (is_same_http_origin(trimmed, base) || is_local_or_private_host(&host))
+        {
+            return format!("{base}/files/{fid}");
+        }
+        return trimmed.to_string();
+    }
+
+    trimmed.to_string()
+}
+
 /// Validates external/internal URLs before embedding them into DOM links, images, or markdown.
 /// Blocks dangerous schemes (`javascript:`, `data:`, `vbscript:`, etc.) and ASCII control characters.
 #[must_use]
@@ -451,5 +562,57 @@ mod tests {
             "data:text/html,<script>alert(1)</script>",
             true
         ));
+    }
+
+    #[test]
+    fn test_canonicalize_media_url() {
+        let base = "https://dev.gilvave.internal:3131";
+        let fid = FileId::new();
+
+        assert_eq!(
+            canonicalize_media_url(&format!("https://127.0.0.1:3131/files/{fid}"), base),
+            format!("{base}/files/{fid}")
+        );
+        assert_eq!(
+            canonicalize_media_url(&format!("https://10.34.91.61:3131/files/{fid}"), base),
+            format!("{base}/files/{fid}")
+        );
+        assert_eq!(
+            canonicalize_media_url(&format!("http://[::1]:3131/files/{fid}.mp4"), base),
+            format!("{base}/files/{fid}")
+        );
+        assert_eq!(
+            canonicalize_media_url(&format!("https://localhost:3131/files/{fid}?v=1"), base),
+            format!("{base}/files/{fid}")
+        );
+        assert_eq!(
+            canonicalize_media_url(&format!("file:{fid}"), base),
+            format!("{base}/files/{fid}")
+        );
+        assert_eq!(
+            canonicalize_media_url(&format!("file_id:{fid}"), base),
+            format!("{base}/files/{fid}")
+        );
+        assert_eq!(
+            canonicalize_media_url(&format!("/files/{fid}"), base),
+            format!("{base}/files/{fid}")
+        );
+        assert_eq!(
+            canonicalize_media_url("/static/banner.png", base),
+            format!("{base}/static/banner.png")
+        );
+        assert_eq!(
+            canonicalize_media_url("blob:https://tauri.localhost/123", base),
+            "blob:https://tauri.localhost/123"
+        );
+        assert_eq!(
+            canonicalize_media_url("data:image/png;base64,AAAA", base),
+            "data:image/png;base64,AAAA"
+        );
+
+        let public_url = format!("https://cdn.example.com/files/{fid}");
+        assert_eq!(canonicalize_media_url(&public_url, base), public_url);
+        let non_uuid_local = "https://127.0.0.1:3131/files/not-a-uuid";
+        assert_eq!(canonicalize_media_url(non_uuid_local, base), non_uuid_local);
     }
 }

@@ -18,9 +18,21 @@ tauri-build = { version = "2.7.4", features = [] }
 
 [dependencies]
 base64 = "0.23.1"
+httparse = "1.10.1"
 include_dir = "0.7.4"
 rusqlite_migration = { version = "2.7.0", features = ["from-directory"] }
+rustls = { version = "0.23.46", default-features = false, features = [
+    "ring",
+    "std",
+    "tls12",
+] }
 tauri-plugin-tracing = "0.3.4"
+tokio-rustls = { version = "0.26.6", default-features = false, features = [
+    "ring",
+    "tls12",
+] }
+url = "2.5.8"
+zeroize = "1.9.1"
 
 futures-util.workspace = true
 reqwest.workspace = true
@@ -29,15 +41,33 @@ serde_json.workspace = true
 tauri = { workspace = true, features = ["devtools", "tray-icon"] }
 tauri-plugin-opener.workspace = true
 time.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = [
+    "io-util",
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "sync",
+    "time",
+] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 gilvave-core = { path = "../core" }
 gilvave-media-native = { path = "../media-native" }
 
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rustls-platform-verifier = "0.7.1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+webpki-roots = "1.0"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
     "Win32_UI_Shell",
 ] }
 

@@ -54,6 +54,30 @@ pub fn set_refresh_token(token: &str) -> Result<(), String> {
     }
 }
 
+#[cfg(not(target_os = "android"))]
+pub fn get_proxy_password() -> Result<Option<String>, String> {
+    match get_keyring("proxy_password")?.get_password() {
+        Ok(val) if val.is_empty() => Ok(None),
+        Ok(val) => Ok(Some(val)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(format!("Failed to read proxy_password from keyring: {e}")),
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn set_proxy_password(password: Option<&str>) -> Result<(), String> {
+    let entry = get_keyring("proxy_password")?;
+    match password {
+        None | Some("") => match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(format!("Failed to delete proxy_password from keyring: {e}")),
+        },
+        Some(secret) => entry
+            .set_password(secret)
+            .map_err(|e| format!("Failed to store proxy_password in keyring: {e}")),
+    }
+}
+
 // In-memory token storage for Android platform
 #[cfg(target_os = "android")]
 use std::sync::RwLock;
@@ -63,6 +87,9 @@ static ACCESS_TOKEN: RwLock<String> = RwLock::new(String::new());
 
 #[cfg(target_os = "android")]
 static REFRESH_TOKEN: RwLock<String> = RwLock::new(String::new());
+
+#[cfg(target_os = "android")]
+static PROXY_PASSWORD: RwLock<Option<String>> = RwLock::new(None);
 
 #[cfg(target_os = "android")]
 pub fn get_access_token() -> Result<String, String> {
@@ -95,5 +122,22 @@ pub fn set_refresh_token(token: &str) -> Result<(), String> {
         .write()
         .map_err(|e| format!("Refresh token lock poisoned: {e}"))?;
     *lock = token.to_string();
+    Ok(())
+}
+
+#[cfg(target_os = "android")]
+pub fn get_proxy_password() -> Result<Option<String>, String> {
+    PROXY_PASSWORD
+        .read()
+        .map(|p| p.clone())
+        .map_err(|e| format!("Proxy password lock poisoned: {e}"))
+}
+
+#[cfg(target_os = "android")]
+pub fn set_proxy_password(password: Option<&str>) -> Result<(), String> {
+    let mut lock = PROXY_PASSWORD
+        .write()
+        .map_err(|e| format!("Proxy password lock poisoned: {e}"))?;
+    *lock = password.filter(|s| !s.is_empty()).map(str::to_string);
     Ok(())
 }

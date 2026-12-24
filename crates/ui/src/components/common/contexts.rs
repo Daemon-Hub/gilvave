@@ -71,6 +71,8 @@ pub enum NetworkStatus {
 #[derive(Clone, Copy)]
 pub struct ConnectivityContext {
     pub status: Signal<NetworkStatus>,
+    pub proxy_mode: Signal<gilvave_core::proxy::ProxyMode>,
+    pub proxy_status: Signal<gilvave_core::proxy::ProxyStatus>,
 }
 
 #[derive(Clone, Copy)]

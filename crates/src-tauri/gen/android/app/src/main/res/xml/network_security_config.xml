@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
+    <!-- TODO(security): Before production release, set cleartextTrafficPermitted="false" and move <certificates src="user" /> and <certificates src="@raw/local_ca" /> into <debug-overrides> so untrusted user CAs (e.g. from proxy guides) cannot MITM release traffic. Kept enabled during development for release APK testing with local CA. -->
     <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />

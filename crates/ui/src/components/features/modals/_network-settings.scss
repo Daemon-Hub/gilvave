@@ -1,0 +1,614 @@
+@use '../../common/variables' as *;
+@use '../../common/mixins' as *;
+
+.network-settings-pane {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    width: 100%;
+    box-sizing: border-box;
+
+    .tab-title {
+        margin: 0;
+        font-size: $font-size-lg;
+        font-weight: $font-weight-bold;
+        color: $color-text-white;
+    }
+
+    .network-form-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+    }
+
+    .vscode-setting-item {
+        padding: 16px 18px;
+        border-radius: $radius-md;
+        background: $color-black-alpha-22;
+        border: 1px solid $color-border-subtle;
+        border-left: 3px solid $color-icon-cyan;
+        box-sizing: border-box;
+
+        .vscode-setting-header {
+            font-size: $font-size-sm;
+            margin-bottom: 6px;
+
+            .vscode-setting-category {
+                color: $color-text-muted;
+                font-weight: $font-weight-medium;
+            }
+
+            .vscode-setting-name {
+                color: $color-text-white;
+                font-weight: $font-weight-bold;
+            }
+        }
+
+        .vscode-setting-desc {
+            font-size: $font-size-xs;
+            color: $color-text-label;
+            margin: 0 0 12px;
+            line-height: 1.45;
+        }
+    }
+
+    .proxy-status-banner {
+        padding: 12px 16px;
+        border-radius: $radius-md;
+        background: $color-black-alpha-22;
+        border: 1px solid $color-border-subtle;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+
+        .proxy-status-head {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+
+            .proxy-status-dot {
+                width: 9px;
+                height: 9px;
+                border-radius: $radius-full;
+                background: $color-status-offline;
+                flex-shrink: 0;
+            }
+
+            .proxy-status-title {
+                font-size: $font-size-sm;
+                font-weight: $font-weight-bold;
+                color: $color-text-white;
+            }
+        }
+
+        .proxy-status-desc {
+            margin: 0;
+            font-size: $font-size-xs;
+            color: $color-text-label;
+            line-height: 1.45;
+        }
+
+        &.active {
+            border-color: $color-status-online;
+            background: $color-success-alpha-20;
+
+            .proxy-status-dot {
+                background: $color-status-online;
+            }
+        }
+
+        &.pending {
+            border-color: $color-primary-alpha-40;
+            background: $color-primary-alpha-14;
+
+            .proxy-status-dot {
+                background: $color-status-idle;
+            }
+        }
+
+        &.error {
+            border-color: $color-danger-alpha-40;
+            background: $color-danger-alpha-15;
+
+            .proxy-status-dot {
+                background: $color-danger;
+            }
+        }
+    }
+
+    .proxy-mode-group {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 10px;
+
+        @include respond-to(md) {
+            grid-template-columns: 1fr;
+        }
+
+        .proxy-mode-btn {
+            min-height: 52px;
+            padding: 10px 12px;
+            border-radius: $radius-md;
+            background: $color-bg-input;
+            border: 1px solid $color-border;
+            color: $color-text-heading;
+            cursor: pointer;
+            display: flex;
+            flex-direction: column;
+            align-items: flex-start;
+            justify-content: center;
+            gap: 2px;
+            text-align: left;
+            transition: $transition-fast;
+            @include focus-visible-ring;
+
+            .mode-title {
+                font-size: 13.5px;
+                font-weight: $font-weight-bold;
+                color: $color-text-white;
+            }
+
+            .mode-sub {
+                font-size: $font-size-xxs;
+                color: $color-text-muted;
+            }
+
+            &:hover {
+                border-color: $color-border-input-focus;
+                background: $color-bg-panel-hover;
+            }
+
+            &.active {
+                border-color: $color-primary;
+                background: $color-primary-alpha-16;
+                box-shadow: $shadow-input-focus;
+
+                .mode-title {
+                    color: $color-icon-cyan;
+                }
+            }
+        }
+    }
+
+    .proxy-uri-row {
+        display: flex;
+        gap: 10px;
+        margin-bottom: 14px;
+
+        @include respond-to(sm) {
+            flex-direction: column;
+        }
+    }
+
+    .proxy-field-label {
+        display: block;
+        font-size: $font-size-xs;
+        font-weight: $font-weight-semibold;
+        color: $color-text-label;
+        margin-bottom: 6px;
+    }
+
+    .proxy-scheme-group {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+        margin-bottom: 14px;
+
+        .proxy-scheme-btn {
+            min-height: 44px;
+            border-radius: $radius-md;
+            background: $color-bg-input;
+            border: 1px solid $color-border;
+            color: $color-text-heading;
+            font-size: 13px;
+            font-weight: $font-weight-bold;
+            cursor: pointer;
+            transition: $transition-fast;
+            @include focus-visible-ring;
+
+            &:hover {
+                border-color: $color-border-input-focus;
+                background: $color-bg-panel-hover;
+            }
+
+            &.active {
+                border-color: $color-primary;
+                background: $color-primary-alpha-20;
+                color: $color-icon-cyan;
+            }
+        }
+    }
+
+    .proxy-host-port-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 140px;
+        gap: 12px;
+        margin-bottom: 12px;
+
+        @include respond-to(md) {
+            grid-template-columns: 1fr;
+        }
+
+        .proxy-field {
+            display: flex;
+            flex-direction: column;
+            min-width: 0;
+        }
+    }
+
+    .proxy-input {
+        width: 100%;
+        min-height: 44px;
+        padding: 10px 12px;
+        border-radius: $radius-md;
+        background: $color-bg-input;
+        border: 1px solid $color-border;
+        color: $color-text-white;
+        font-size: 13.5px;
+        box-sizing: border-box;
+        transition: border-color 0.15s ease, box-shadow 0.15s ease;
+        @include focus-visible-ring;
+
+        &::placeholder {
+            color: $color-text-muted;
+        }
+
+        &:focus {
+            border-color: $color-primary;
+            background: $color-bg-input-focus;
+            box-shadow: $shadow-input-focus;
+        }
+    }
+
+    .proxy-toggle-spacer {
+        margin-top: 10px;
+        margin-bottom: 8px;
+        min-height: 44px;
+    }
+
+    .vscode-toggle-row {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        cursor: pointer;
+        user-select: none;
+        -webkit-user-select: none;
+        @include focus-visible-ring;
+
+        .vscode-switch {
+            position: relative;
+            width: 44px;
+            height: 24px;
+            border-radius: $radius-full;
+            background: $color-bg-input;
+            border: 1px solid $color-border;
+            flex-shrink: 0;
+            transition: background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+
+            .vscode-switch-thumb {
+                position: absolute;
+                top: 2px;
+                left: 2px;
+                width: 18px;
+                height: 18px;
+                border-radius: 50%;
+                background: $color-text-muted;
+                transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), background 0.2s ease;
+            }
+
+            &.active {
+                background: $color-primary-alpha-30;
+                border-color: $color-primary;
+                box-shadow: 0 0 10px $color-primary-alpha-25;
+
+                .vscode-switch-thumb {
+                    transform: translateX(20px);
+                    background: $color-primary;
+                }
+            }
+        }
+
+        .vscode-switch-label {
+            font-size: 13px;
+            font-weight: $font-weight-semibold;
+            color: $color-text-heading;
+            line-height: 1.35;
+        }
+    }
+
+    .proxy-auth-box {
+        padding: 12px 14px;
+        margin: 8px 0 12px;
+        border-radius: $radius-md;
+        background: $color-black-alpha-15;
+        border: 1px solid $color-border-subtle;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+
+        .proxy-host-port-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            margin-bottom: 0;
+
+            @include respond-to(md) {
+                grid-template-columns: 1fr;
+            }
+        }
+    }
+
+    .proxy-password-meta {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: $font-size-xs;
+        color: $color-text-muted;
+
+        .proxy-link-danger {
+            background: transparent;
+            border: none;
+            color: $color-danger-light;
+            font-size: $font-size-xs;
+            font-weight: $font-weight-semibold;
+            cursor: pointer;
+            padding: 8px 10px;
+            min-height: 44px;
+            border-radius: $radius-sm;
+            @include focus-visible-ring;
+
+            &:hover {
+                background: $color-danger-alpha-15;
+            }
+        }
+    }
+
+    .proxy-privacy-note {
+        margin: 10px 0 0;
+        font-size: $font-size-xs;
+        color: $color-text-muted;
+        line-height: 1.45;
+    }
+
+    .proxy-inline-alert {
+        padding: 10px 14px;
+        border-radius: $radius-md;
+        font-size: $font-size-xs;
+        font-weight: $font-weight-medium;
+        line-height: 1.45;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+
+        &.info {
+            background: $color-primary-alpha-14;
+            border: 1px solid $color-primary-alpha-32;
+            color: $color-text-heading;
+        }
+
+        &.success {
+            background: $color-success-alpha-20;
+            border: 1px solid $color-status-online;
+            color: $color-text-white;
+        }
+
+        &.warning {
+            background: $color-primary-alpha-14;
+            border: 1px solid $color-status-idle;
+            color: $color-text-heading;
+        }
+
+        &.error {
+            background: $color-danger-alpha-15;
+            border: 1px solid $color-danger-alpha-40;
+            color: $color-danger-light;
+        }
+    }
+
+    .proxy-actions-bar {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: 10px;
+        margin-top: 4px;
+
+        @include respond-to(sm) {
+            flex-direction: column;
+        }
+    }
+
+    .proxy-primary-btn,
+    .proxy-secondary-btn,
+    .proxy-restart-btn {
+        min-height: 44px;
+        padding: 10px 18px;
+        border-radius: $radius-md;
+        font-size: 13.5px;
+        font-weight: $font-weight-semibold;
+        cursor: pointer;
+        transition: $transition-fast;
+        flex-shrink: 0;
+        @include focus-visible-ring;
+
+        &:disabled {
+            opacity: 0.55;
+            cursor: not-allowed;
+        }
+    }
+
+    .proxy-primary-btn {
+        background: $color-primary;
+        border: 1px solid $color-primary;
+        color: $color-text-on-accent;
+
+        &:hover:not(:disabled) {
+            background: $color-primary-hover;
+            box-shadow: $shadow-submit-hover;
+        }
+    }
+
+    .proxy-secondary-btn {
+        background: $color-bg-input;
+        border: 1px solid $color-border;
+        color: $color-text-heading;
+
+        &:hover:not(:disabled) {
+            background: $color-bg-panel-hover;
+            border-color: $color-primary;
+            color: $color-text-white;
+        }
+    }
+
+    .proxy-restart-btn {
+        background: $color-primary-alpha-25;
+        border: 1px solid $color-primary;
+        color: $color-text-white;
+
+        &:hover {
+            background: $color-primary;
+            color: $color-text-on-accent;
+        }
+    }
+
+    .network-notice-card {
+        display: flex;
+        gap: 14px;
+        padding: 18px;
+        border-radius: $radius-md;
+        background: $color-black-alpha-22;
+        border: 1px solid $color-border-subtle;
+        border-left: 3px solid $color-icon-cyan;
+
+        @include respond-to(sm) {
+            flex-direction: column;
+        }
+
+        &.warning {
+            border-left-color: $color-status-idle;
+        }
+
+        .network-notice-icon {
+            width: 38px;
+            height: 38px;
+            border-radius: $radius-md;
+            background: $color-primary-alpha-16;
+            color: $color-icon-cyan;
+            @include flex-center;
+            flex-shrink: 0;
+
+            svg {
+                width: 20px;
+                height: 20px;
+            }
+        }
+
+        .network-notice-body {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+
+            h4 {
+                margin: 0;
+                font-size: $font-size-base;
+                color: $color-text-white;
+            }
+
+            p {
+                margin: 0;
+                font-size: $font-size-xs;
+                color: $color-text-label;
+                line-height: 1.5;
+            }
+        }
+    }
+
+    .proxy-loading-card {
+        padding: 16px;
+        border-radius: $radius-md;
+        background: $color-black-alpha-20;
+        border: 1px solid $color-border-subtle;
+        font-size: $font-size-xs;
+        color: $color-text-muted;
+    }
+}
+
+.auth-proxy-footer {
+    margin-top: 14px;
+    display: flex;
+    justify-content: center;
+
+    .auth-proxy-btn {
+        min-height: 44px;
+        padding: 8px 16px;
+        border-radius: $radius-md;
+        background: $color-bg-input;
+        border: 1px solid $color-border-subtle;
+        color: $color-text-label;
+        font-size: 13px;
+        font-weight: $font-weight-medium;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        transition: $transition-fast;
+        @include focus-visible-ring;
+
+        svg {
+            width: 16px;
+            height: 16px;
+        }
+
+        &:hover {
+            background: $color-bg-panel-hover;
+            border-color: $color-primary-alpha-40;
+            color: $color-text-white;
+        }
+    }
+}
+
+.login-proxy-modal {
+    min-width: 0;
+    max-width: 660px;
+    width: min(94vw, 660px);
+    max-height: 88dvh;
+    padding: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+
+    .profile-modal-top-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 14px 20px;
+        background: $color-bg-container-dark;
+        border-bottom: 1px solid $color-border-subtle;
+        flex-shrink: 0;
+
+        .profile-modal-title {
+            font-size: $font-size-base;
+            font-weight: $font-weight-bold;
+            color: $color-text-white;
+        }
+
+        .modal-close-icon-btn {
+            position: static;
+            margin-left: auto;
+            @include focus-visible-ring;
+
+            @include respond-to(md) {
+                width: 44px;
+                height: 44px;
+            }
+        }
+    }
+
+    .login-proxy-modal-body {
+        padding: 18px 20px;
+        overflow-y: auto;
+        @include scrollbar(6px, $color-white-alpha-18);
+    }
+}

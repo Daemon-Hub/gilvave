@@ -13,9 +13,17 @@ use crate::{
     },
     error::ErrorInfo,
     ids::{ChannelId, MessageId, ServerId, UserId},
+    proxy::{
+        ManualProxy, ProxyMode, ProxyPasswordChange, ProxySaveResult, ProxySettingsView,
+        ProxyStatus, ProxyTestResult,
+    },
     settings::DeviceInfo,
 };
 
+// TODO(security): Replace derived Debug on CommandArgs and CommandResponse or wrap sensitive
+// fields (SetAccessToken, SetRefreshToken, GetAccessToken, GetRefreshToken, and future proxy
+// credentials) in a redacting secret type so tokens/passwords cannot leak into tracing or
+// WebviewLayer logs.
 #[derive(Debug, Serialize, Deserialize)]
 pub enum CommandArgs {
     GetAccessToken,
@@ -142,6 +150,18 @@ pub enum CommandArgs {
         quality: VideoStreamQuality,
     },
     VoiceIceRestart,
+    // Proxy Engine Commands
+    GetProxySettings,
+    SetProxySettings {
+        mode: ProxyMode,
+        password: ProxyPasswordChange,
+    },
+    TestProxy {
+        manual: ManualProxy,
+        password: ProxyPasswordChange,
+    },
+    GetProxyStatus,
+    RestartApp,
 }
 
 impl CommandArgs {
@@ -186,6 +206,12 @@ pub enum CommandResponse {
     VoiceCaptureTargets(Vec<CaptureTargetInfo>),
     VoiceNativeScreenStarted(NativeScreenStreamInfo),
     VoiceAck,
+    // Proxy Engine Responses
+    ProxySettings(ProxySettingsView),
+    SetProxySettings(ProxySaveResult),
+    ProxyTest(ProxyTestResult),
+    ProxyStatus(ProxyStatus),
+    RestartApp,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

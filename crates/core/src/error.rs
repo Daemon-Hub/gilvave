@@ -57,6 +57,13 @@ pub enum ErrorCode {
     HttpBodyReadFailed = 2005,
     HttpJsonDecodeFailed = 2006,
     HttpJsonEncodeFailed = 2007,
+    ProxyInvalidHost = 2100,
+    ProxyInvalidPort = 2101,
+    ProxyAuthFailed = 2102,
+    ProxyUnreachable = 2103,
+    ProxyUnsupportedPlatform = 2104,
+    ProxyInvalidCredentials = 2105,
+    ProxyPolicyDenied = 2106,
 
     // ── Group 3000..3999: Gateway & WebSocket ──
     GatewayError = 3000,
@@ -121,6 +128,13 @@ impl ErrorCode {
             2005 => Some(Self::HttpBodyReadFailed),
             2006 => Some(Self::HttpJsonDecodeFailed),
             2007 => Some(Self::HttpJsonEncodeFailed),
+            2100 => Some(Self::ProxyInvalidHost),
+            2101 => Some(Self::ProxyInvalidPort),
+            2102 => Some(Self::ProxyAuthFailed),
+            2103 => Some(Self::ProxyUnreachable),
+            2104 => Some(Self::ProxyUnsupportedPlatform),
+            2105 => Some(Self::ProxyInvalidCredentials),
+            2106 => Some(Self::ProxyPolicyDenied),
 
             3000 => Some(Self::GatewayError),
             3001 => Some(Self::GatewayNotInitialized),

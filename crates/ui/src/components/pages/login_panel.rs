@@ -3,10 +3,16 @@ use sycamore::{futures::spawn_local_scoped, prelude::*};
 
 use crate::components::{
     common::{ActiveScreen, ScreenWrapper, classes},
-    ui::{input_group::InputGroup, spinner::Spinner, submit_button::SubmitButton},
+    features::profile::profile_settings_modal::network_tab::NetworkTab,
+    ui::{
+        icons::{CloseSmallIcon, GlobeIcon},
+        input_group::InputGroup,
+        spinner::Spinner,
+        submit_button::SubmitButton,
+    },
 };
 use crate::http::api::Api;
-use crate::utils::invoke_command;
+use crate::utils::{invoke_command, is_tauri};
 use gilvave_core::dto::{
     command::{CommandArgs, CommandResponse, CommandResult},
     users::LoginRequest,
@@ -25,6 +31,7 @@ pub fn LoginPanel(props: LoginFormProps) -> View {
     let password_error = create_signal(false);
     let server_error = create_signal(None::<String>);
     let loading = create_signal(false);
+    let show_proxy_modal = create_signal(false);
 
     let on_submit = move |event: SubmitEvent| {
         event.prevent_default();
@@ -121,6 +128,53 @@ pub fn LoginPanel(props: LoginFormProps) -> View {
             }
             (if loading.get() {
                 view! { Spinner(label="Вход в аккаунт...") }
+            } else {
+                view! {}
+            })
+            (if is_tauri() {
+                view! {
+                    div(class="auth-proxy-footer") {
+                        button(
+                            r#type="button",
+                            class="auth-proxy-btn",
+                            on:click=move |_| show_proxy_modal.set(true),
+                        ) {
+                            GlobeIcon()
+                            span { "Настройки прокси" }
+                        }
+                    }
+                }
+            } else {
+                view! {}
+            })
+            (if show_proxy_modal.get() {
+                view! {
+                    div(
+                        class="server-modal-overlay large",
+                        on:click=move |_| show_proxy_modal.set(false),
+                    ) {
+                        div(
+                            class="server-modal login-proxy-modal",
+                            on:click=move |e: web_sys::MouseEvent| e.stop_propagation(),
+                        ) {
+                            div(class="profile-modal-top-bar") {
+                                div(class="profile-modal-title") { "Настройки сети и прокси" }
+                                button(
+                                    r#type="button",
+                                    class="modal-close-icon-btn",
+                                    title="Закрыть",
+                                    aria-label="Закрыть настройки прокси",
+                                    on:click=move |_| show_proxy_modal.set(false),
+                                ) {
+                                    CloseSmallIcon()
+                                }
+                            }
+                            div(class="login-proxy-modal-body") {
+                                NetworkTab()
+                            }
+                        }
+                    }
+                }
             } else {
                 view! {}
             })

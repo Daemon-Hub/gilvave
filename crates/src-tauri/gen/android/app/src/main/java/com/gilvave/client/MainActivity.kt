@@ -29,7 +29,10 @@ class MainActivity : TauriActivity() {
   private var pendingNativeCameraCallback: ((Boolean) -> Unit)? = null
   private var pendingScreenConsentCallback: ((Int, Intent?) -> Unit)? = null
   private lateinit var screenCaptureLauncher: ActivityResultLauncher<Intent>
-  private lateinit var nativeMediaController: AndroidNativeMediaController
+  private val nativeMediaControllerDelegate = lazy { AndroidNativeMediaController(this) }
+  private val nativeMediaController by nativeMediaControllerDelegate
+  private val androidProxyControllerDelegate = lazy { AndroidProxyController(this) }
+  private val androidProxyController by androidProxyControllerDelegate
 
   companion object {
     private const val REQ_CODE_MEDIA_PERMISSIONS = 101
@@ -39,7 +42,6 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
 
-    nativeMediaController = AndroidNativeMediaController(this)
     screenCaptureLauncher = registerForActivityResult(
       ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -171,7 +173,9 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     mWebView = webView
+    webView.addJavascriptInterface(androidProxyController.jsBridge, "__GILVAVE_ANDROID_PROXY__")
     webView.addJavascriptInterface(nativeMediaController.jsBridge, "__GILVAVE_ANDROID_MEDIA__")
+    androidProxyController.applySavedBridgeIfPresent()
 
     if (BuildConfig.DEBUG) {
       WebView.setWebContentsDebuggingEnabled(true)
@@ -275,7 +279,10 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onDestroy() {
-    if (::nativeMediaController.isInitialized) {
+    if (androidProxyControllerDelegate.isInitialized()) {
+      androidProxyController.release()
+    }
+    if (nativeMediaControllerDelegate.isInitialized()) {
       nativeMediaController.releaseAll()
     }
     super.onDestroy()
