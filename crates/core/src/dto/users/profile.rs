@@ -11,6 +11,7 @@ pub struct ProfileView {
     #[serde(default)]
     pub bio: String,
     #[serde(default)]
+    #[serde(deserialize_with = "crate::files::deserialize_image")]
     pub avatar: String,
     #[serde(default)]
     pub settings: serde_json::Value,

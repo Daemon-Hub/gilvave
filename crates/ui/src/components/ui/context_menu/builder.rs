@@ -85,7 +85,7 @@ pub fn handle_global_context_menu(
 
         // 5. Check if clicked on a server icon
         if let Ok(Some(s_el)) = el.closest("[data-server-id]") {
-            let items = build_server_menu(&s_el, modal_ctx, server_ctx, user_ctx);
+            let items = build_server_menu(&s_el, modal_ctx, server_ctx, channel_ctx);
             menu_ctx.show(x, y, items);
             return;
         }

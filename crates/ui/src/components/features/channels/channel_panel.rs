@@ -10,7 +10,6 @@ use crate::{
         },
         ui::icons::{ChevronDownIcon, PhoneOffIcon, PlusIcon},
     },
-    gateway::service::WsService,
     http::api::Api,
 };
 use gilvave_core::dto::servers::channels::ChannelType;
@@ -71,6 +70,12 @@ pub fn ChannelPanel() -> View {
         }
     };
 
+    let can_create = create_selector(move || {
+        let me = user_profile.user_id.get();
+        server_context
+            .current
+            .with(|s| s.as_ref().is_some_and(|server| Some(server.owner_id) == me))
+    });
     let is_text_collapsed = create_signal(false);
     let is_voice_collapsed = create_signal(false);
 
@@ -135,14 +140,8 @@ pub fn ChannelPanel() -> View {
     create_effect(move || {
         let server_id_opt = current_server_id.get();
 
-        if let Some(channel_id) = context
-            .current
-            .with_untracked(|c| c.as_ref().map(|ch| ch.id))
-        {
+        if context.current.with_untracked(Option::is_some) {
             context.current.set(None);
-            wasm_bindgen_futures::spawn_local(async move {
-                let _ = WsService::left_channel(channel_id).await;
-            });
         }
 
         if let Some(server_id) = server_id_opt {
@@ -214,7 +213,7 @@ pub fn ChannelPanel() -> View {
                         span { "Текстовые" }
                     }
                     button(
-                        class="channel-add-btn",
+                        class="channel-add-btn",hidden=move || !can_create.get(),
                         on:click=on_add_text_channel,
                         title="Создать текстовый канал",
                     ) { PlusIcon() }
@@ -226,7 +225,7 @@ pub fn ChannelPanel() -> View {
                             view=|channel| { view! {
                                 ChannelItem(channel_view=channel)
                             }},
-                            key=|ch| ch.id,
+                            key=|ch| (ch.id, ch.name.clone()),
                         )
                     }
                 }
@@ -245,7 +244,7 @@ pub fn ChannelPanel() -> View {
                         span { "Голосовые" }
                     }
                     button(
-                        class="channel-add-btn",
+                        class="channel-add-btn",hidden=move || !can_create.get(),
                         on:click=on_add_voice_channel,
                         title="Создать голосовой канал",
                     ) { PlusIcon() }
@@ -257,7 +256,7 @@ pub fn ChannelPanel() -> View {
                             view=|channel| { view! {
                                 ChannelItem(channel_view=channel)
                             }},
-                            key=|ch| ch.id,
+                            key=|ch| (ch.id, ch.name.clone()),
                         )
                     }
                 }

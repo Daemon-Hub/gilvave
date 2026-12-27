@@ -8,6 +8,7 @@ pub struct FriendView {
     pub id: UserId,
     pub username: String,
     pub display_name: String,
+    #[serde(deserialize_with = "crate::files::deserialize_image")]
     pub avatar: String,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
@@ -18,6 +19,7 @@ pub struct FriendRequestUser {
     pub id: UserId,
     pub username: String,
     pub display_name: String,
+    #[serde(deserialize_with = "crate::files::deserialize_image")]
     pub avatar: String,
 }
 
@@ -65,5 +67,6 @@ pub struct BlockedUserView {
     pub id: UserId,
     pub username: String,
     pub display_name: String,
+    #[serde(deserialize_with = "crate::files::deserialize_image")]
     pub avatar: String,
 }

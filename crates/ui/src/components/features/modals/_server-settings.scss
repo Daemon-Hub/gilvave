@@ -2,118 +2,68 @@
 @use '../../common/mixins' as *;
 
 .server-settings-modal {
-    width: 660px;
-    max-width: min(660px, 94vw);
-    background: $color-bg-container;
-    border-radius: $radius-lg;
-    padding: 28px;
-    box-shadow: 0 16px 48px $color-black-alpha-50;
-    max-height: 90vh;
-    overflow-y: auto;
-    @include scrollbar(4px, $color-white-alpha-10);
-
-    @include respond-to(md) {
-        width: 95vw;
-        max-width: 95vw;
-        padding: 16px 14px;
-        max-height: 92vh;
-        border-radius: $radius-md;
-
-        .server-preview-banner {
-            height: 90px;
-            margin-bottom: 20px;
-
-            .server-preview-avatar {
-                width: 48px;
-                height: 48px;
-                bottom: -12px;
-                left: 12px;
-
-                span {
-                    font-size: 20px;
-                }
-            }
-        }
+    .settings-avatar { border-radius: 20px; background: $gradient-server-icon; }
+    .server-description { white-space: pre-wrap; line-height: 1.5; color: $color-text-heading; }
+    .server-dirty { margin: 12px 8px; font-size: 13px; color: $color-text-author; }
+    .settings-list {
+        margin-top: 22px;
+        h4, p, small { color: $color-text-channel; font-size: 13px; }
+        h4 { margin-bottom: 8px; }
+        p { padding-block: 12px; }
     }
-
-    .server-preview-banner {
-        position: relative;
-        height: 120px;
-        border-radius: $radius-md;
-        margin-bottom: 24px;
-        background: $gradient-server-banner;
-        overflow: visible;
-
-        .server-banner-img {
-            width: 100%;
-            height: 100%;
-            object-fit: cover;
-            border-radius: $radius-md;
-            display: block;
-        }
-
-        .server-banner-placeholder {
-            width: 100%;
-            height: 100%;
-            border-radius: $radius-md;
-            background: $gradient-banner-default;
-        }
-
-        .server-preview-avatar {
-            position: absolute;
-            bottom: -16px;
-            left: 16px;
-            width: 60px;
-            height: 60px;
-            border-radius: $radius-lg;
-            border: 4px solid $color-bg-container;
-            background: linear-gradient(135deg, $color-primary, $color-primary-end);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            overflow: hidden;
-
-            img {
-                width: 100%;
-                height: 100%;
-                object-fit: cover;
-                display: block;
-            }
-
-            span {
-                font-size: 24px;
-                font-weight: $font-weight-bold;
-                color: $color-text-on-accent;
-            }
-        }
-    }
-
-    .server-settings-danger {
-        margin-top: 20px;
-        padding-top: 16px;
-        border-top: 1px solid $color-border-subtle;
+    .settings-row, .settings-row form, .settings-add, .access-options label {
         display: flex;
-        justify-content: flex-start;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+        > svg, button svg { width: 19px; height: 19px; flex: none; }
     }
-
-    textarea {
-        @include input-base;
-        resize: none !important;
-        background: $color-bg-input;
-        color: $color-text-white;
-        border: 1px solid $color-white-alpha-10;
+    .settings-add, .settings-row button {
+        @include focus-visible-ring;
+        justify-content: center;
+        color: $color-text-author;
+        cursor: pointer;
         border-radius: $radius-md;
-        padding: 12px 14px;
-        min-height: 72px;
-        line-height: 1.5;
-        box-sizing: border-box;
-
-        &:focus {
-            border-color: $color-primary;
-            box-shadow: 0 0 0 3px $color-primary-alpha-15;
-            background: $color-bg-input-focus;
+        background: $color-bg-panel;
+        border: 1px solid $color-border-container;
+        min-height: 44px;
+        min-width: 44px;
+        &:hover { background: $color-bg-panel-hover; }
+        &:disabled { color: $color-text-muted; cursor: default; }
+    }
+    .settings-add { font-weight: $font-weight-semibold; font-size: 14px; padding-inline: 16px; }
+    .settings-row {
+        color: $color-text-channel;
+        font-size: 15px;
+        border-bottom: 1px solid $color-border-subtle;
+        min-height: 52px;
+        padding-block: 4px;
+        &:last-child { border: 0; }
+        .member-item, > span, form { flex: 1; }
+        .member-item { padding-inline: 0; }
+        > span { color: $color-text-heading; }
+        button { color: $color-text-channel; background: transparent; border: 0; }
+        button:hover { color: $color-text-heading; }
+        input { @include input-base; font-size: 16px; min-width: 0; height: 44px; padding-inline: 10px; }
+        form { gap: 4px; }
+    }
+    .access-options {
+        display: grid;
+        gap: 12px;
+        label {
+            padding: 14px;
+            border-radius: $radius-md;
+            border: 1px solid $color-border-container;
+            cursor: pointer;
+            color: $color-text-heading;
+            &:hover { background: $color-bg-panel-hover; }
+            &:has(:checked) { border-color: $color-primary; background: $color-primary-alpha-15; }
+            span { flex: 1; display: grid; gap: 4px; font-size: 15px; }
+            input { width: 18px; height: 18px; accent-color: $color-primary; }
         }
+    }
+    @include respond-to(md) {
+        .settings-add { width: 100%; }
+        .settings-row { gap: 6px; }
     }
 }
-
-// ─── Profile Settings Modal ───────────────────────────────────────────────────

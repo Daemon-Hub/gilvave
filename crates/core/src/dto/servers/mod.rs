@@ -11,6 +11,7 @@ pub use channels::{ChannelCreateInfo, ChannelType, ChannelView};
 pub struct ServerSmallPart {
     pub id: ServerId,
     pub name: String,
+    #[serde(deserialize_with = "crate::files::deserialize_image")]
     pub icon_url: String,
     #[serde(default)]
     pub is_owner: bool,
@@ -22,7 +23,9 @@ pub struct Server {
     pub owner_id: UserId,
     pub name: String,
     pub description: String,
+    #[serde(deserialize_with = "crate::files::deserialize_image")]
     pub icon_url: String,
+    #[serde(deserialize_with = "crate::files::deserialize_image")]
     pub cover: String,
     pub is_public: bool,
     pub members_count: i32,
@@ -34,6 +37,7 @@ pub struct Server {
 pub struct MemberView {
     pub user_id: UserId,
     pub username: String,
+    #[serde(deserialize_with = "crate::files::deserialize_image")]
     pub avatar: String,
 }
 

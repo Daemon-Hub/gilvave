@@ -1,4 +1,6 @@
 mod image_io;
+mod pictures;
+pub use pictures::{ImageCrop, LocalPicture, Picture, PictureKind, Pictures};
 mod parser;
 mod storage;
 

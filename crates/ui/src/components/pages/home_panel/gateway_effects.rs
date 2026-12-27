@@ -120,6 +120,9 @@ pub(super) fn setup_home_session_and_gateway(
             if let Ok(Some(name)) = storage.get_item("gilvave_cached_username") {
                 user_profile.username.set(name);
             }
+            if let Ok(Some(name)) = storage.get_item("gilvave_cached_display_name") {
+                user_profile.display_name.set(name);
+            }
             if let Ok(Some(avatar)) = storage.get_item("gilvave_cached_avatar") {
                 user_profile.avatar.set(avatar);
             }

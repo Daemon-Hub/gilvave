@@ -17,7 +17,7 @@ use gateway_effects::{
 };
 use gestures::{setup_android_back_button, use_swipe_gestures};
 use lightbox::ImageLightbox;
-use sycamore::{futures::spawn_local_scoped, prelude::*};
+use sycamore::prelude::*;
 
 use gilvave_core::dto::{
     messages::MessageView,
@@ -27,32 +27,28 @@ use gilvave_core::dto::{
     },
 };
 
-use crate::{
-    components::{
-        common::{
-            AppTheme, ChannelContext, CreateServerContext, CreateServerOrigin, CustomTheme,
-            EmojiPack, HomeTab, ModalView, OverviewTab, ScreenWrapper, ServerContext,
-            UiModalContext, UserProfileContext, VoiceConnectionStatus, VoiceContext, classes,
-            is_mobile_device, load_close_to_tray, load_show_greeting, load_show_quick_actions,
-            load_windowed_mode,
-        },
-        features::{
-            channels::{
-                channel_panel::ChannelPanel, create_channel_modal::CreateChannelModal,
-                voice_channel_area::VoiceChannelArea,
-            },
-            chat::{
-                forward_modal::ForwardMessageModal,
-                messages_area::{ExpandedMessageEditorModal, MessagesArea},
-            },
-            home::{home_dashboard::HomeDashboard, home_nav_panel::HomeNavPanel},
-            members::members_panel::MembersPanel,
-            profile::{ProfileSettingsModal, ThemeCatalogModal, ThemeJsonEditorModal},
-            servers::{ServerOverviewModal, ServerSettingsModal, ServerSidebar, SidebarControls},
-        },
-        ui::icons::{CloseSmallIcon, HashIcon, HomeIcon},
+use crate::components::{
+    common::{
+        AppTheme, ChannelContext, CreateServerContext, CreateServerOrigin, CustomTheme, EmojiPack,
+        HomeTab, ModalView, OverviewTab, ScreenWrapper, ServerContext, UiModalContext,
+        UserProfileContext, VoiceConnectionStatus, VoiceContext, classes, is_mobile_device,
+        load_close_to_tray, load_show_greeting, load_show_quick_actions, load_windowed_mode,
     },
-    gateway::service::WsService,
+    features::{
+        channels::{
+            channel_panel::ChannelPanel, create_channel_modal::CreateChannelModal,
+            voice_channel_area::VoiceChannelArea,
+        },
+        chat::{
+            forward_modal::ForwardMessageModal,
+            messages_area::{ExpandedMessageEditorModal, MessagesArea},
+        },
+        home::{home_dashboard::HomeDashboard, home_nav_panel::HomeNavPanel},
+        members::members_panel::MembersPanel,
+        profile::{ProfileSettingsModal, ThemeCatalogModal, ThemeJsonEditorModal},
+        servers::{ServerOverviewModal, ServerSettingsModal, ServerSidebar, SidebarControls},
+    },
+    ui::icons::{CloseSmallIcon, HashIcon, HomeIcon},
 };
 
 #[component]
@@ -63,6 +59,7 @@ pub fn HomePanel() -> View {
     let user_profile = UserProfileContext {
         user_id: create_signal(None),
         username: create_signal(String::default()),
+        display_name: create_signal(String::default()),
         avatar: create_signal(String::default()),
         banner: create_signal(String::default()),
         bio: create_signal(String::default()),
@@ -76,7 +73,10 @@ pub fn HomePanel() -> View {
     CustomTheme::sync_preview_styles(&initial_custom_themes);
 
     let ui_modal_context = UiModalContext {
+        settings_save: create_signal(crate::components::common::SaveState::Editing),
         search_open: create_signal(false),
+        image_crop: create_signal(None),
+        server_tab: create_signal(None),
         is_server_settings_open: create_signal(false),
         is_create_channel_open: create_signal(false),
         create_channel_type: create_signal(ChannelType::TEXT),
@@ -246,13 +246,7 @@ pub fn HomePanel() -> View {
 
     let handle_home_click = move |_| {
         let ch_context = use_context::<ChannelContext>();
-        let active_channel_id = ch_context.current.with(|c| c.as_ref().map(|ch| ch.id));
         ch_context.current.set(None);
-        if let Some(channel_id) = active_channel_id {
-            spawn_local_scoped(async move {
-                let _ = WsService::left_channel(channel_id).await;
-            });
-        }
         let context = use_context::<ServerContext>();
         context.current.set(None);
         context.online_users.set(std::collections::HashSet::new());
@@ -486,6 +480,9 @@ pub fn HomePanel() -> View {
         } else {
             view! {}
         })
+        (if let Some(crop) = ui_modal_context.image_crop.get_clone() {
+            view! { crate::components::features::identity::CropDialog(crop=crop) }
+        } else { view! {} })
         (move || if let Some(active) = ui_modal_context.active_fullscreen_video.get_clone() {
             view! {
                 crate::components::features::chat::attachments::FullscreenVideoModal(active=active)

@@ -26,11 +26,18 @@ pub(crate) fn header_server_view(
             });
             let members_str = format!("{} участников", server.members_count);
             let s_name = server.name.clone();
-            (cover, icon, initial, s_name, members_str)
+            (
+                cover,
+                icon,
+                initial,
+                s_name,
+                members_str,
+                server.owner_id != gilvave_core::ids::UserId::nil(),
+            )
         })
     });
 
-    if let Some((cover, icon, initial, s_name, members_str)) = header_data {
+    if let Some((cover, icon, initial, s_name, members_str, loaded)) = header_data {
         let cover_view = if let Some(c) = cover {
             view! {
                 div(class="header-server-cover") {
@@ -60,6 +67,7 @@ pub(crate) fn header_server_view(
                 }
                 button(
                     class="header-settings-btn",
+                    disabled=!loaded,
                     on:click=move |_| modal_context.is_server_settings_open.set(true),
                     title="Настройки сервера",
                 ) {

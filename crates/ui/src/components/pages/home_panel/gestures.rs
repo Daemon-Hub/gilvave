@@ -34,6 +34,13 @@ pub(crate) fn setup_android_back_button(
                 voice_ctx.is_quality_menu_open.set(false);
                 return true;
             }
+            if modal_ctx.image_crop.with_untracked(Option::is_some) {
+                modal_ctx.image_crop.set(None);
+                return true;
+            }
+            if modal_ctx.settings_save.get_untracked().saving() {
+                return true;
+            }
             if modal_ctx.search_open.get() {
                 modal_ctx.search_open.set(false);
                 return true;
@@ -45,14 +52,6 @@ pub(crate) fn setup_android_back_button(
             }
             if modal_ctx.is_forward_modal_open.get() {
                 modal_ctx.is_forward_modal_open.set(false);
-                return true;
-            }
-            if modal_ctx.editing_message.with(|m| m.is_some()) {
-                modal_ctx.editing_message.set(None);
-                return true;
-            }
-            if modal_ctx.replying_to.with(|r| r.is_some()) {
-                modal_ctx.replying_to.set(None);
                 return true;
             }
             // Priority 2: Full modals & overlays
@@ -68,16 +67,20 @@ pub(crate) fn setup_android_back_button(
                 modal_ctx.is_theme_catalog_open.set(false);
                 return true;
             }
+            if modal_ctx.is_create_channel_open.get() {
+                modal_ctx.is_create_channel_open.set(false);
+                return true;
+            }
             if modal_ctx.is_server_settings_open.get() {
-                modal_ctx.is_server_settings_open.set(false);
+                if modal_ctx.server_tab.get().is_some() && uses_mobile_layout() {
+                    modal_ctx.server_tab.set(None);
+                } else {
+                    modal_ctx.is_server_settings_open.set(false);
+                }
                 return true;
             }
             if modal_ctx.is_server_overview_open.get() {
                 modal_ctx.is_server_overview_open.set(false);
-                return true;
-            }
-            if modal_ctx.is_create_channel_open.get() {
-                modal_ctx.is_create_channel_open.set(false);
                 return true;
             }
             if modal_ctx.is_profile_settings_open.get() {
@@ -88,6 +91,14 @@ pub(crate) fn setup_android_back_button(
                 } else {
                     modal_ctx.is_profile_settings_open.set(false);
                 }
+                return true;
+            }
+            if modal_ctx.editing_message.with(Option::is_some) {
+                modal_ctx.editing_message.set(None);
+                return true;
+            }
+            if modal_ctx.replying_to.with(Option::is_some) {
+                modal_ctx.replying_to.set(None);
                 return true;
             }
             // Priority 3: Active DM chat -> back to chats list
@@ -106,6 +117,10 @@ pub(crate) fn setup_android_back_button(
         let on_esc_key =
             Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(move |e: web_sys::KeyboardEvent| {
                 if e.key() == "Escape" {
+                    if modal_ctx.image_crop.with_untracked(Option::is_some) {
+                        modal_ctx.image_crop.set(None);
+                        return;
+                    }
                     if modal_ctx.search_open.get_untracked() {
                         modal_ctx.search_open.set(false);
                         return;

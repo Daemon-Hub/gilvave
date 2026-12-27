@@ -224,12 +224,16 @@ fn open_message(hit: &SearchHit) {
         channels.jump_to.set(Some(target));
     } else {
         channels.jump_to.set_silent(Some(target));
-        channels.current.set(Some(ChannelView {
-            id: hit.channel_id,
-            name: hit.channel_name.clone(),
-            r#type: ChannelType::TEXT,
-            position: 0,
-        }));
+        let channel = channels
+            .text
+            .with_untracked(|list| list.iter().find(|c| c.id == hit.channel_id).cloned())
+            .unwrap_or_else(|| ChannelView {
+                id: hit.channel_id,
+                name: hit.channel_name.clone(),
+                r#type: ChannelType::TEXT,
+                position: 0,
+            });
+        channels.current.set(Some(channel));
     }
     modal.search_open.set(false);
 }

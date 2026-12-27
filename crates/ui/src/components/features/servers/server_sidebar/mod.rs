@@ -35,7 +35,7 @@ pub fn ServerSidebar() -> View {
                     ServerIconItem(server=server)
                 }
             },
-            key=|server| server.id,
+            key=|server| (server.id, server.name.clone(), server.icon_url.clone()),
         )
         ServerIcon(
             server_name=create_signal("+".to_string()),

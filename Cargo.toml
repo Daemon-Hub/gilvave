@@ -78,6 +78,7 @@ web-sys = { version = "0.3.107", features = [
     "Node",
     "NodeList",
     "Range",
+    "PointerEvent",
     "Request",
     "RequestCredentials",
     "RequestInit",

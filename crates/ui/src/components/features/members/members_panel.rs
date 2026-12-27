@@ -42,7 +42,7 @@ pub fn MembersPanel(hidden: ReadSignal<bool>) -> View {
                 Keyed(
                     list=online_members,
                     view=|member| { view! { MemberItem(member_view=member, is_online=true) } },
-                    key=|member| member.user_id,
+                    key=|member| (member.user_id, member.username.clone(), member.avatar.clone()),
                 )
             }
 
@@ -53,7 +53,7 @@ pub fn MembersPanel(hidden: ReadSignal<bool>) -> View {
                         Keyed(
                             list=offline_members,
                             view=|member| { view! { MemberItem(member_view=member, is_online=false) } },
-                            key=|member| member.user_id,
+                            key=|member| (member.user_id, member.username.clone(), member.avatar.clone()),
                         )
                     }
                 }

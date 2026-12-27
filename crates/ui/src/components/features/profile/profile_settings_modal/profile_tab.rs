@@ -1,93 +1,177 @@
-//! Profile edit tab with live preview card and input fields.
-
+use crate::{
+    components::{
+        common::{Pictures, ServerContext, UiModalContext, UserProfileContext, uses_mobile_layout},
+        features::identity::{Identity, IdentityCard, SaveActions, SaveState},
+        ui::context_menu::show_toast,
+    },
+    http::api::Api,
+};
+use gilvave_core::{dto::users::profile::UpdateProfileInfo, validation::validate_username};
 use sycamore::prelude::*;
+use wasm_bindgen_futures::spawn_local;
+
+#[derive(Clone, Copy)]
+pub struct ProfileDraft {
+    pub username: Signal<String>,
+    name: Signal<String>,
+    bio: Signal<String>,
+    pub pictures: Pictures,
+    pub state: Signal<SaveState>,
+}
+
+impl ProfileDraft {
+    pub fn new(user: UserProfileContext, state: Signal<SaveState>) -> Self {
+        state.set_silent(SaveState::Editing);
+        Self {
+            username: create_signal(user.username.get_clone_untracked()),
+            name: create_signal(user.display_name.get_clone_untracked()),
+            bio: create_signal(user.bio.get_clone_untracked()),
+            pictures: Pictures::new(
+                user.avatar.get_clone_untracked(),
+                user.banner.get_clone_untracked(),
+            ),
+            state,
+        }
+    }
+    pub fn changed(self, user: UserProfileContext) -> bool {
+        self.pictures.changed()
+            || self
+                .username
+                .with(|v| user.username.with(|saved| v.trim() != saved))
+            || self
+                .name
+                .with(|v| user.display_name.with(|saved| v.trim() != saved))
+            || self.bio.with(|v| user.bio.with(|saved| v != saved))
+    }
+    fn reset(self, user: UserProfileContext) {
+        use crate::components::common::Picture;
+        self.username.set(user.username.get_clone_untracked());
+        self.name.set(user.display_name.get_clone_untracked());
+        self.bio.set(user.bio.get_clone_untracked());
+        self.pictures
+            .avatar
+            .set(Picture::Saved(user.avatar.get_clone_untracked()));
+        self.pictures
+            .banner
+            .set(Picture::Saved(user.banner.get_clone_untracked()));
+        self.state.set(SaveState::Editing);
+    }
+}
 
 #[component(inline_props)]
-pub fn ProfileTab<F1, F2>(
-    name_input: Signal<String>,
-    avatar_input: Signal<String>,
-    banner_input: Signal<String>,
-    bio_input: Signal<String>,
-    on_cancel: F1,
-    on_save: F2,
-) -> View
-where
-    F1: Fn() + Copy + 'static,
-    F2: Fn() + Copy + 'static,
-{
-    let handle_save = move |_| on_save();
-    let close = move |_| on_cancel();
-
+pub fn ProfileTab(draft: ProfileDraft, dirty: ReadSignal<bool>) -> View {
+    let user = use_context::<UserProfileContext>();
+    let modal = use_context::<UiModalContext>();
+    let servers = use_context::<ServerContext>();
+    let ProfileDraft {
+        username,
+        name,
+        bio,
+        pictures,
+        state,
+    } = draft;
+    let subtitle = create_selector(move || username.with(|s| format!("@{}", s.trim())));
+    let cancel = move || {
+        if uses_mobile_layout() {
+            draft.reset(user);
+            modal.settings_tab.set(None);
+        } else {
+            modal.is_profile_settings_open.set(false);
+        }
+    };
+    let submit = move |e: web_sys::SubmitEvent| {
+        e.prevent_default();
+        if state.get_untracked().saving() || !dirty.get_untracked() {
+            return;
+        }
+        let Some(uid) = user.user_id.get_untracked() else {
+            return;
+        };
+        let handle = username.with_untracked(|v| v.trim().to_owned());
+        let changed = user.username.with_untracked(|old| *old != handle);
+        if changed && let Err(message) = validate_username(&handle) {
+            state.set(SaveState::Failed(message));
+            return;
+        }
+        let display = name.with_untracked(|v| v.trim().to_owned());
+        let mut info = UpdateProfileInfo {
+            name: (changed || user.display_name.with_untracked(|s| *s != display)).then(|| {
+                if display.is_empty() {
+                    handle.clone()
+                } else {
+                    display
+                }
+            }),
+            username: changed.then_some(handle),
+            bio: bio.with_untracked(|v| user.bio.with_untracked(|s| (s != v).then(|| v.clone()))),
+            ..Default::default()
+        };
+        state.set(SaveState::Saving);
+        spawn_local(async move {
+            if !username.is_alive() {
+                return;
+            }
+            let result = pictures
+                .save(async move |avatar, banner| {
+                    (info.avatar, info.banner) = (avatar, banner);
+                    if !username.is_alive() || user.user_id.get_untracked() != Some(uid) {
+                        return Ok(None);
+                    }
+                    Api::update_profile(&info).await.map(Some)
+                })
+                .await;
+            if !user.user_id.is_alive() || user.user_id.get_untracked() != Some(uid) {
+                return;
+            }
+            match result {
+                Ok(Some(updated)) => {
+                    user.apply_profile(&updated);
+                    servers.members.update(|members| {
+                        if let Some(me) = members.iter_mut().find(|m| m.user_id == uid) {
+                            me.username.clone_from(&updated.username);
+                            updated.avatar().clone_into(&mut me.avatar);
+                        }
+                    });
+                    servers.known_avatars.update(|map| {
+                        if updated.avatar().is_empty() {
+                            map.remove(&uid);
+                        } else {
+                            map.insert(uid, updated.avatar().to_owned());
+                        }
+                    });
+                    show_toast(&modal, false, "Профиль обновлён".into());
+                    if username.is_alive() {
+                        state.set(SaveState::Editing);
+                        cancel();
+                    }
+                }
+                Err(err) if username.is_alive() => state.set(SaveState::failed(err.0)),
+                _ => {}
+            }
+        });
+    };
     view! {
-                                div(class="tab-pane") {
-                                    h3(class="tab-title") { "Мой профиль" }
-
-                                    // Live preview card
-                                    div(class="profile-card-preview") {
-                                        div(class="profile-preview-banner") {
-                                            (if banner_input.with(|b| !b.is_empty()) {
-                                                let b_url = banner_input.get_clone();
-                                                view! { img(src=b_url, alt="") }
-                                            } else {
-                                                view! { div(class="default-banner") }
-                                            })
-                                        }
-
-                                        div(class="profile-preview-header") {
-                                            div(class="profile-preview-avatar") {
-                                                (if avatar_input.with(|a| !a.is_empty()) {
-                                                    let a_url = avatar_input.get_clone();
-                                                    view! { img(src=a_url, alt="") }
-                                                } else {
-                                                    let initial = name_input.with(|n| n.chars().next().unwrap_or('?').to_uppercase().to_string());
-                                                    view! { span { (initial) } }
-                                                })
-                                                div(class="status-dot online")
-                                            }
-                                            div(class="profile-preview-names") {
-                                                span(class="preview-name") { (name_input.get_clone()) }
-                                                span(class="preview-tag") { "@" (name_input.with(|n| n.to_lowercase())) }
-                                            }
-                                        }
-
-                                        (if bio_input.with(|b| !b.is_empty()) {
-                                            let bio = bio_input.get_clone();
-                                            view! {
-                                                div(class="profile-preview-bio") {
-                                                    span(class="bio-label") { "О СЕБЕ" }
-                                                    p { (bio) }
-                                                }
-                                            }
-                                        } else {
-                                            view! {}
-                                        })
-                                    }
-
-                                    div(class="input-group") {
-                                        label { "ОТОБРАЖАЕМОЕ ИМЯ" }
-                                        input(r#type="text", placeholder="Ваше имя", bind:value=name_input)
-                                    }
-
-                                    div(class="input-group") {
-                                        label { "URL АВАТАРКИ" }
-                                        input(r#type="text", placeholder="https://example.com/avatar.png", bind:value=avatar_input)
-                                    }
-
-                                    div(class="input-group") {
-                                        label { "URL БАННЕРА" }
-                                        input(r#type="text", placeholder="https://example.com/banner.png", bind:value=banner_input)
-                                    }
-
-                                    div(class="input-group") {
-                                        label { "О СЕБЕ" }
-                                        textarea(rows="2", placeholder="Расскажите немного о себе...", bind:value=bio_input)
-                                    }
-
-                                    div(class="create-form-actions modal-footer-buttons") {
-                                        button(class="back-btn", on:click=close) { "Отмена" }
-                                        button(class="submit-btn create-submit", on:click=handle_save) { "Сохранить изменения" }
-                                    }
-                                }
-
+        form(class="tab-pane identity-form",on:submit=submit) {
+            h3(class="edit-title") { "Мой профиль" }
+            fieldset(prop:disabled=move || wasm_bindgen::JsValue::from_bool(state.get().saving())) {
+                IdentityCard(identity=Identity::User, pictures=pictures, name=name, subtitle=subtitle, editable=true)
+                div(class="edit-fields") {
+                    label(class="edit-field") {
+                        span { "Отображаемое имя" }
+                        input(r#type="text",maxlength="64",autocomplete="nickname",placeholder="Как вас называть",bind:value=name)
+                    }
+                    label(class="edit-field") {
+                        span { "Имя пользователя" }
+                        input(r#type="text",required=true,maxlength="32",autocomplete="username",bind:value=username)
+                        small { "От 2 до 32 символов, без пробелов" }
+                    }
+                    label(class="edit-field full") {
+                        span { "О себе" small { (format!("{}/500",bio.with(|b| b.chars().count()))) } }
+                        textarea(rows="3",maxlength="500",placeholder="Расскажите о себе",bind:value=bio)
+                    }
+                }
+            }
+            SaveActions(state=state,dirty=dirty,cancel=cancel)
+        }
     }
 }

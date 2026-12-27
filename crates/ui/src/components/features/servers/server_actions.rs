@@ -5,57 +5,92 @@ use gilvave_core::{
 use sycamore::prelude::*;
 
 use crate::{
-    components::common::{ChannelContext, ServerContext},
-    gateway::service::WsService,
+    components::common::{ChannelContext, ServerContext, UiModalContext},
     http::api::Api,
 };
 
 pub fn select_server(server_id: ServerId) {
-    let context = use_context::<ServerContext>();
-    let ch_ctx = use_context::<ChannelContext>();
-    if context
-        .current
-        .with(|s| s.as_ref().is_some_and(|srv| srv.id == server_id))
+    open_server(
+        server_id,
+        use_context(),
+        use_context(),
+        use_context(),
+        ServerTarget::Channels,
+    );
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum ServerTarget {
+    Channels,
+    Settings,
+}
+
+pub(crate) fn open_server(
+    server_id: ServerId,
+    context: ServerContext,
+    channels: ChannelContext,
+    modal: UiModalContext,
+    target: ServerTarget,
+) {
+    let selected = context.current.with_untracked(|s| {
+        s.as_ref()
+            .filter(|srv| srv.id == server_id)
+            .map(|srv| srv.owner_id)
+    });
+    if let Some(owner) = selected
+        && owner != gilvave_core::ids::UserId::nil()
     {
-        ch_ctx.current.set(None);
+        match target {
+            ServerTarget::Channels => channels.current.set(None),
+            ServerTarget::Settings => modal.is_server_settings_open.set(true),
+        }
         return;
     }
-
-    let active_channel_id = ch_ctx.current.with(|c| c.as_ref().map(|ch| ch.id));
-    ch_ctx.current.set(None);
-    ch_ctx.messages.set(vec![]);
-    if let Some(channel_id) = active_channel_id {
-        wasm_bindgen_futures::spawn_local(async move {
-            let _ = WsService::left_channel(channel_id).await;
-        });
-    }
-
-    if let Some(small) = context
-        .list
-        .with(|l| l.iter().find(|s| s.id == server_id).cloned())
-    {
-        let current_srv = Server {
+    if selected.is_none() {
+        let Some(small) = context
+            .list
+            .with_untracked(|l| l.iter().find(|s| s.id == server_id).cloned())
+        else {
+            return;
+        };
+        modal.selected_dm_name.set(None);
+        channels.current.set(None);
+        channels.messages.set(Vec::new());
+        context.current.set(Some(Server {
             id: small.id,
             owner_id: gilvave_core::ids::UserId::nil(),
             name: small.name,
             description: String::new(),
             icon_url: small.icon_url,
             cover: String::new(),
-            is_public: true,
+            is_public: false,
             members_count: 1,
             created_at: time::OffsetDateTime::UNIX_EPOCH,
-        };
-        context.current.set(Some(current_srv));
+        }));
     }
-
     wasm_bindgen_futures::spawn_local(async move {
-        if let Ok(server) = Api::get_server_by_id(server_id).await
-            && context
+        let result = Api::get_server_by_id(server_id).await;
+        if !context.current.is_alive()
+            || !context
                 .current
-                .with_untracked(|s| s.as_ref().map(|srv| srv.id))
-                == Some(server_id)
+                .with_untracked(|s| s.as_ref().is_some_and(|srv| srv.id == server_id))
         {
-            context.current.set(Some(server));
+            return;
+        }
+        match result {
+            Ok(server) => {
+                context.current.set(Some(server));
+                if target == ServerTarget::Settings
+                    && !modal.is_profile_settings_open.get_untracked()
+                {
+                    modal.is_server_settings_open.set(true);
+                }
+            }
+            Err(_) => crate::components::ui::context_menu::show_toast(
+                &modal,
+                true,
+                "Не удалось загрузить настройки сервера".into(),
+            ),
         }
     });
 }

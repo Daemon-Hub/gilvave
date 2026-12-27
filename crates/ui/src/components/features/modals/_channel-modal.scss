@@ -67,6 +67,25 @@
     padding: 24px;
     box-shadow: 0 16px 48px $color-black-alpha-50;
 
+    max-height: calc(100dvh - 28px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    .server-modal-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        text-align: left;
+        margin-bottom: 20px;
+        span { font-size: 21px; }
+        .modal-close-icon-btn { position: static; }
+    }
+    @include respond-to(md) {
+        padding: 16px;
+        .server-modal-header { margin-bottom: 12px; }
+        .server-modal-header .modal-close-icon-btn { width: 44px; height: 44px; }
+        .modal-footer-buttons { gap: 8px; }
+        .modal-footer-buttons button { min-height: 44px; padding-inline: 12px; }
+    }
     .channel-type-selector {
         display: flex;
         flex-direction: column;
@@ -81,6 +100,9 @@
         }
 
         .type-option {
+            @include focus-visible-ring;
+            text-align: left;
+            font-family: inherit;
             display: flex;
             align-items: center;
             gap: 14px;
@@ -132,12 +154,13 @@
 
             .type-desc {
                 font-size: $font-size-xs;
-                color: $color-text-muted;
-                line-height: 1.3;
+                color: $color-text-channel;
+                line-height: 1.4;
             }
         }
     }
 
+    .input-group label { color: $color-text-channel; }
     .channel-name-input-wrapper {
         position: relative;
         display: flex;
@@ -167,5 +190,3 @@
         }
     }
 }
-
-// ─── Server Settings Modal ────────────────────────────────────────────────────

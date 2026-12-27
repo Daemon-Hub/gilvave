@@ -1,7 +1,7 @@
 use gilvave_core::{
     dto::servers::channels::{ChannelCreateInfo, ChannelView},
     error::ErrorInfo,
-    ids::ServerId,
+    ids::{ChannelId, ServerId},
     settings::BASE_HTTP_URL,
 };
 
@@ -33,6 +33,22 @@ impl Api {
         )
         .await?;
         Api::response_to::<ChannelView>(res).await
+    }
+
+    pub async fn rename_channel(
+        server_id: ServerId,
+        channel_id: ChannelId,
+        name: &str,
+    ) -> Result<ChannelView, ErrorInfo> {
+        let token = Self::fetch_access_token().await;
+        let response = Self::request_raw(
+            "PATCH",
+            &format!("{BASE_HTTP_URL}/servers/{server_id}/channels/{channel_id}/name"),
+            name,
+            Some(&token),
+        )
+        .await?;
+        Self::response_to(response).await
     }
 
     // ─── VOICE CALL ENDPOINTS ────────────────────────────────────────────────

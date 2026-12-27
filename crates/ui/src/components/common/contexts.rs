@@ -86,6 +86,35 @@ pub struct ChannelContext {
     pub is_direct_exists: Signal<Option<bool>>,
 }
 
+impl ChannelContext {
+    pub async fn store_channel(self, server_id: ServerId, updated: ChannelView) {
+        let list = match updated.r#type {
+            ChannelType::TEXT => self.text,
+            ChannelType::VOICE => self.voice,
+            ChannelType::DIRECT => return,
+        };
+        if self
+            .current
+            .with_untracked(|c| c.as_ref().is_some_and(|c| c.id == updated.id))
+        {
+            self.current.set(Some(updated.clone()));
+        }
+        list.update(|items| {
+            if let Some(item) = items.iter_mut().find(|item| item.id == updated.id) {
+                *item = updated;
+            } else {
+                items.push(updated);
+            }
+        });
+        if crate::utils::is_tauri() {
+            let mut all = self.text.get_clone_untracked();
+            self.voice
+                .with_untracked(|voice| all.extend_from_slice(voice));
+            crate::cache::CacheService::sync_cached_channels(server_id, all).await;
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct ServerContext {
     pub current: Signal<Option<Server>>,
@@ -137,6 +166,7 @@ pub struct CreateServerContext {
 pub struct UserProfileContext {
     pub user_id: Signal<Option<UserId>>,
     pub username: Signal<String>,
+    pub display_name: Signal<String>,
     pub avatar: Signal<String>,
     pub banner: Signal<String>,
     pub bio: Signal<String>,
@@ -154,6 +184,7 @@ pub enum HomeTab {
 
 impl UserProfileContext {
     pub fn apply_profile(self, user: &gilvave_core::dto::users::profile::UserView) {
+        let banner = gilvave_core::files::profile_image_url(user.banner());
         if let Some(storage) = web_sys::window()
             .and_then(|w| w.local_storage().ok())
             .flatten()
@@ -161,17 +192,28 @@ impl UserProfileContext {
             let _ = storage.set_item("gilvave_cached_user_id", &user.id.to_string());
             let _ = storage.set_item("gilvave_cached_username", &user.username);
             let _ = storage.set_item("gilvave_cached_avatar", user.avatar());
-            let _ = storage.set_item("gilvave_cached_banner", user.banner());
+            let _ = storage.set_item("gilvave_cached_banner", &banner);
+            let _ = storage.set_item("gilvave_cached_display_name", &user.profile.name);
             let _ = storage.set_item("gilvave_cached_bio", user.bio());
         }
-        batch(|| {
+        if self.user_id.get_untracked() != Some(user.id) {
             self.user_id.set(Some(user.id));
-            self.username.set(user.username.clone());
-            self.avatar.set(user.avatar().to_owned());
-            self.banner.set(user.banner().to_owned());
-            self.bio.set(user.bio().to_owned());
-        });
+        }
+        self.username.set(user.username.clone());
+        self.avatar.set(user.avatar().to_owned());
+        self.banner.set(banner);
+        self.display_name.set(user.profile.name.clone());
+        self.bio.set(user.bio().to_owned());
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerTab {
+    Overview,
+    Appearance,
+    Channels,
+    Members,
+    Access,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,9 +229,19 @@ pub enum SettingsTab {
 use super::emoji::EmojiPack;
 use super::theme::{AppTheme, CustomTheme};
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum SaveState {
+    Editing,
+    Saving,
+    Failed(&'static str),
+}
+
 #[derive(Clone, Copy)]
 pub struct UiModalContext {
+    pub settings_save: Signal<SaveState>,
     pub search_open: Signal<bool>,
+    pub image_crop: Signal<Option<super::media::ImageCrop>>,
+    pub server_tab: Signal<Option<ServerTab>>,
     pub is_server_settings_open: Signal<bool>,
     pub is_create_channel_open: Signal<bool>,
     pub create_channel_type: Signal<ChannelType>,

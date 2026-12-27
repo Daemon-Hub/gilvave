@@ -11,12 +11,12 @@ use wasm_bindgen_futures::spawn_local;
 
 use self::appearance_tab::AppearanceTab;
 use self::network_tab::NetworkTab;
-use self::profile_tab::ProfileTab;
+use self::profile_tab::{ProfileDraft, ProfileTab};
 use self::security_tab::SecurityTab;
 use self::system_tab::SystemTab;
 use crate::components::common::{
     ActiveScreen, ChannelContext, CreateServerContext, ScreenWrapper, ServerContext, SettingsTab,
-    UiModalContext, UserProfileContext, VoiceConnectionStatus, VoiceContext, uses_mobile_layout,
+    UiModalContext, UserProfileContext, VoiceConnectionStatus, VoiceContext,
 };
 use crate::components::features::profile::sessions_tab::SessionsTab;
 use crate::components::ui::icons::{
@@ -26,7 +26,6 @@ use crate::components::ui::icons::{
 use crate::gateway::service::WsService;
 use crate::http::api::Api;
 use crate::voice::VoiceManager;
-use gilvave_core::dto::users::profile::UpdateProfileInfo;
 
 impl SettingsTab {
     const ALL: [Self; 6] = [
@@ -62,31 +61,6 @@ impl SettingsTab {
 }
 
 #[component]
-fn SettingsIdentity() -> View {
-    let profile = use_context::<UserProfileContext>();
-    view! {
-        div(class="settings-identity") {
-            div(class="settings-banner") {
-                (if profile.banner.with(|b| !b.is_empty()) {
-                    view! { img(src=profile.banner.get_clone(), alt="") }
-                } else { view! {} })
-            }
-            div(class="settings-identity-name") {
-                div(class="settings-avatar") {
-                    (if profile.avatar.with(|a| !a.is_empty()) {
-                        view! { img(src=profile.avatar.get_clone(), alt="") }
-                    } else {
-                        let initial = profile.username.with(|n| n.chars().next().unwrap_or('?').to_uppercase().to_string());
-                        view! { span(aria-hidden="true") { (initial) } }
-                    })
-                }
-                strong { (profile.username.get_clone()) }
-            }
-        }
-    }
-}
-
-#[component]
 pub fn ProfileSettingsModal() -> View {
     let screen_wrapper = use_context::<ScreenWrapper>();
     let user_profile = use_context::<UserProfileContext>();
@@ -100,10 +74,15 @@ pub fn ProfileSettingsModal() -> View {
     let show_logout_confirm = modal_context.show_logout_confirm;
     active_tab.set(None);
     show_logout_confirm.set(false);
+    modal_context.toast_message.set(None);
     let is_logging_out = create_signal(false);
-    let saving = create_signal(false);
+    let draft = ProfileDraft::new(user_profile, modal_context.settings_save);
+    let dirty = create_selector(move || draft.changed(user_profile));
     let body = create_node_ref();
     let select_tab = move |tab| {
+        if draft.state.get_untracked().saving() {
+            return;
+        }
         if let Some(node) = body.try_get() {
             use wasm_bindgen::JsCast;
             node.unchecked_into::<web_sys::HtmlElement>()
@@ -112,81 +91,18 @@ pub fn ProfileSettingsModal() -> View {
         active_tab.set(Some(tab));
     };
 
-    let name_input = create_signal(String::new());
-    let avatar_input = create_signal(String::new());
-    let banner_input = create_signal(String::new());
-    let bio_input = create_signal(String::new());
-
     let theme_status_msg = create_signal(String::new());
     let theme_status_is_error = create_signal(false);
 
-    name_input.set(user_profile.username.get_clone_untracked());
-    avatar_input.set(user_profile.avatar.get_clone_untracked());
-    banner_input.set(user_profile.banner.get_clone_untracked());
-    bio_input.set(user_profile.bio.get_clone_untracked());
-
-    let close = move || modal_context.is_profile_settings_open.set(false);
-    let go_back = move || active_tab.set(None);
-    let cancel = move || {
-        if uses_mobile_layout() {
-            name_input.set(user_profile.username.get_clone_untracked());
-            avatar_input.set(user_profile.avatar.get_clone_untracked());
-            banner_input.set(user_profile.banner.get_clone_untracked());
-            bio_input.set(user_profile.bio.get_clone_untracked());
-            go_back();
-        } else {
-            close();
+    let close = move || {
+        if !draft.state.get_untracked().saving() {
+            modal_context.is_profile_settings_open.set(false);
         }
     };
-    let handle_save = move || {
-        if saving.get_untracked() {
-            return;
+    let go_back = move || {
+        if !draft.state.get_untracked().saving() {
+            active_tab.set(None);
         }
-        let username = name_input.with_untracked(|s| s.trim().to_owned());
-        let req = UpdateProfileInfo {
-            username: (!username.is_empty()).then_some(username),
-            name: None,
-            bio: Some(bio_input.get_clone_untracked()),
-            avatar: Some(avatar_input.with_untracked(|s| s.trim().to_owned())),
-            banner: Some(banner_input.with_untracked(|s| s.trim().to_owned())),
-        };
-        saving.set(true);
-        let account = user_profile.user_id.get_untracked();
-        spawn_local(async move {
-            let result = Api::update_profile(&req).await;
-            if !user_profile.user_id.is_alive() || user_profile.user_id.get_untracked() != account {
-                return;
-            }
-            let still_open = saving.is_alive();
-            if still_open {
-                saving.set(false);
-            }
-            match result {
-                Ok(user) => {
-                    user_profile.apply_profile(&user);
-                    crate::components::ui::context_menu::show_toast(
-                        &modal_context,
-                        false,
-                        "Профиль обновлён".to_owned(),
-                    );
-                    if still_open
-                        && active_tab.get_untracked().unwrap_or(SettingsTab::Profile)
-                            == SettingsTab::Profile
-                    {
-                        if uses_mobile_layout() {
-                            go_back();
-                        } else {
-                            close();
-                        }
-                    }
-                }
-                Err(err) => crate::components::ui::context_menu::show_toast(
-                    &modal_context,
-                    true,
-                    format!("Ошибка обновления профиля: {}", err.1),
-                ),
-            }
-        });
     };
 
     let handle_logout = move || {
@@ -212,6 +128,7 @@ pub fn ProfileSettingsModal() -> View {
                 for key in [
                     "gilvave_cached_user_id",
                     "gilvave_cached_username",
+                    "gilvave_cached_display_name",
                     "gilvave_cached_avatar",
                     "gilvave_cached_banner",
                     "gilvave_cached_bio",
@@ -222,6 +139,7 @@ pub fn ProfileSettingsModal() -> View {
 
             user_profile.user_id.set(None);
             user_profile.username.set(String::new());
+            user_profile.display_name.set(String::new());
             user_profile.avatar.set(String::new());
             user_profile.banner.set(String::new());
             user_profile.bio.set(String::new());
@@ -248,6 +166,7 @@ pub fn ProfileSettingsModal() -> View {
                 .channel_participants
                 .set(std::collections::HashMap::new());
 
+            modal_context.search_open.set(false);
             modal_context.replying_to.set(None);
             modal_context.editing_message.set(None);
             modal_context.forwarding_message.set(None);
@@ -275,7 +194,7 @@ pub fn ProfileSettingsModal() -> View {
     view! {
         div(
             class="server-modal-overlay large", data-no-swipe="",
-            on:click=move |_| close(),
+            on:click=move |_| { if !dirty.get_untracked() { close(); } },
         ) {
             div(
                 class=move || if active_tab.get().is_some() { "server-modal profile-settings-modal in-section" } else { "server-modal profile-settings-modal" },
@@ -289,14 +208,14 @@ pub fn ProfileSettingsModal() -> View {
                     div(class="profile-modal-title", id="profile-settings-title") {
                         (move || active_tab.get().map_or("Настройки", SettingsTab::label))
                     }
-                    button(class="modal-close-icon-btn", on:click=move |_| close(), title="Закрыть", aria-label="Закрыть настройки") {
+                    button(class="modal-close-icon-btn", disabled=move || draft.state.get().saving(), on:click=move |_| close(), title="Закрыть", aria-label="Закрыть настройки") {
                         CloseSmallIcon()
                     }
                 }
 
                 div(class="profile-modal-layout") {
                     nav(class="profile-sidebar-tabs", aria-label="Разделы настроек") {
-                        SettingsIdentity()
+                        crate::components::features::identity::SettingsIdentity(name=draft.username, pictures=draft.pictures)
                         h4 { "Настройки" }
                         (SettingsTab::ALL.into_iter().map(|tab| {
                             view! {
@@ -321,14 +240,7 @@ pub fn ProfileSettingsModal() -> View {
                     div(class="profile-content-body", r#ref=body) {
                         (match active_tab.get().unwrap_or(SettingsTab::Profile) {
                             SettingsTab::Profile => view! {
-                                ProfileTab(
-                                    name_input=name_input,
-                                    avatar_input=avatar_input,
-                                    banner_input=banner_input,
-                                    bio_input=bio_input,
-                                    on_cancel=cancel,
-                                    on_save=handle_save,
-                                )
+                                ProfileTab(draft=draft,dirty=dirty)
                             },
                             SettingsTab::Appearance => view! {
                                 AppearanceTab(

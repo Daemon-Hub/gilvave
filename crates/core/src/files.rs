@@ -310,6 +310,28 @@ fn extract_uuid_from_files_path(path: &str) -> Option<FileId> {
     }
 }
 
+/// Store portable API paths, then resolve them against this client's server.
+#[must_use]
+pub fn profile_image_url(value: &str) -> String {
+    if value.starts_with("/files/") {
+        canonicalize_media_url(value, crate::settings::BASE_HTTP_URL)
+    } else {
+        value.to_owned()
+    }
+}
+
+pub(crate) fn deserialize_image<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    use serde::Deserialize;
+    let value = String::deserialize(deserializer)?;
+    Ok(if value.starts_with("/files/") {
+        profile_image_url(&value)
+    } else {
+        value
+    })
+}
+
 /// Rewrites internal/dev `/files/<uuid>` references to `base_http_url/files/<uuid>`
 /// while leaving `data:`, `blob:`, and unrelated public third-party URLs untouched.
 #[must_use]
@@ -573,6 +595,23 @@ mod tests {
             "data:text/html,<script>alert(1)</script>",
             true
         ));
+    }
+
+    #[test]
+    fn profile_images_resolve_portable_file_paths_once() {
+        let id = FileId::new();
+        let path = format!("/files/{id}");
+        let img = profile_image_url(&path);
+        assert_eq!(img, format!("{}{path}", crate::settings::BASE_HTTP_URL));
+        assert_eq!(profile_image_url(&img), img);
+        for value in [
+            "",
+            "blob:local",
+            "https://example.org/picture.webp",
+            "/icon.svg",
+        ] {
+            assert_eq!(profile_image_url(value), value);
+        }
     }
 
     #[test]
