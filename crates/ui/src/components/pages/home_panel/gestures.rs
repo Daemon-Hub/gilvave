@@ -34,6 +34,10 @@ pub(crate) fn setup_android_back_button(
                 voice_ctx.is_quality_menu_open.set(false);
                 return true;
             }
+            if modal_ctx.search_open.get() {
+                modal_ctx.search_open.set(false);
+                return true;
+            }
             // Priority 1: Message editing/replying/forwarding/editor modals
             if modal_ctx.is_message_editor_open.get() {
                 modal_ctx.is_message_editor_open.set(false);
@@ -102,6 +106,10 @@ pub(crate) fn setup_android_back_button(
         let on_esc_key =
             Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(move |e: web_sys::KeyboardEvent| {
                 if e.key() == "Escape" {
+                    if modal_ctx.search_open.get_untracked() {
+                        modal_ctx.search_open.set(false);
+                        return;
+                    }
                     if modal_ctx.active_fullscreen_video.with(|v| v.is_some()) {
                         modal_ctx.active_fullscreen_video.set(None);
                         return;

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
-use crate::ids::{ChannelId, MessageId, UserId};
+use crate::ids::{ChannelId, MessageId, ServerId, UserId};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct ForwardedFrom {
@@ -76,4 +76,37 @@ impl MessageView {
             .as_ref()
             .and_then(|val| serde_json::from_value(val.clone()).ok())
     }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct SearchCursor {
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    pub id: MessageId,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct MessageSearch {
+    pub query: String,
+    pub server_id: Option<ServerId>,
+    pub before: Option<SearchCursor>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SearchHit {
+    pub id: MessageId,
+    pub channel_id: ChannelId,
+    pub channel_name: String,
+    pub server_id: ServerId,
+    pub server_name: String,
+    pub author_name: String,
+    pub excerpt: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SearchPage {
+    pub hits: Vec<SearchHit>,
+    pub next: Option<SearchCursor>,
 }

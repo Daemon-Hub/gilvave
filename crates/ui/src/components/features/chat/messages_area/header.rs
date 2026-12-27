@@ -41,6 +41,7 @@ where
                 })
                 span(class="channel-name") { (channel_name) }
             }
+            crate::components::pages::home_panel::MobileSearchButton()
         }
     }
 }

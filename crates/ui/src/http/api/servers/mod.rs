@@ -1,6 +1,7 @@
 pub mod channels;
 
 use gilvave_core::{
+    dto::messages::{MessageSearch, SearchPage},
     dto::servers::{MemberView, Server, ServerCreateInfo, ServerSmallPart, UpdateServerInfo},
     error::ErrorInfo,
     ids::ServerId,
@@ -10,6 +11,18 @@ use gilvave_core::{
 use crate::http::api::Api;
 
 impl Api {
+    pub async fn search_messages(search: &MessageSearch) -> Result<SearchPage, ErrorInfo> {
+        let token = Self::fetch_access_token().await;
+        let res = Self::request_raw(
+            "POST",
+            &format!("{BASE_HTTP_URL}/servers/messages/search"),
+            search,
+            Some(&token),
+        )
+        .await?;
+        Self::response_to(res).await
+    }
+
     pub async fn get_user_servers() -> Result<Vec<ServerSmallPart>, ErrorInfo> {
         let token = Self::fetch_access_token().await;
         let res =

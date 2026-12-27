@@ -12,7 +12,7 @@ use gilvave_core::{
             VoiceParticipantView, VoiceVideoTrackKind,
         },
     },
-    ids::{ChannelId, ServerId, UserId},
+    ids::{ChannelId, MessageId, ServerId, UserId},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -82,6 +82,7 @@ pub struct ChannelContext {
     pub text: Signal<Vec<ChannelView>>,
     pub voice: Signal<Vec<ChannelView>>,
     pub messages: Signal<Vec<MessageView>>,
+    pub jump_to: Signal<Option<(ChannelId, MessageId)>>,
     pub is_direct_exists: Signal<Option<bool>>,
 }
 
@@ -188,6 +189,7 @@ use super::theme::{AppTheme, CustomTheme};
 
 #[derive(Clone, Copy)]
 pub struct UiModalContext {
+    pub search_open: Signal<bool>,
     pub is_server_settings_open: Signal<bool>,
     pub is_create_channel_open: Signal<bool>,
     pub create_channel_type: Signal<ChannelType>,

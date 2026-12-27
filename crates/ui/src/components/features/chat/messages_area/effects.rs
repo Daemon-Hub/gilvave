@@ -201,6 +201,14 @@ impl ChannelFeedState {
     }
 
     fn open(self, channel_id: ChannelId) -> CachedHistory {
+        if let Some((channel, id)) = self.channels.jump_to.get_untracked()
+            && channel == channel_id
+        {
+            self.channels.jump_to.set_silent(None);
+            self.restoring.set(Some(Restore::Reply(id)));
+            self.request(HistoryPosition::Around(id));
+            return CachedHistory::Around(id);
+        }
         let saved = get_channel_scroll_state(channel_id);
         self.restoring.set(Some(Restore::Open(saved)));
         match saved {
@@ -348,6 +356,9 @@ impl ChannelFeedState {
                     true,
                     "Исходное сообщение недоступно".into(),
                 );
+                if self.channels.messages.with_untracked(Vec::is_empty) {
+                    self.jump_to_latest();
+                }
             } else {
                 // The saved row was deleted. Fall back once, retaining its timestamp.
                 self.saved_read_marker.update(|saved| {
@@ -496,6 +507,14 @@ pub(super) fn setup_channel_switch_effect(state: ChannelFeedState) {
                 let _ = WsService::left_channel(channel_id).await;
             });
         });
+    });
+    create_effect(move || {
+        if let Some((channel_id, id)) = state.channels.jump_to.get()
+            && state.active(channel_id)
+        {
+            state.channels.jump_to.set_silent(None);
+            state.open_reply(id);
+        }
     });
 }
 

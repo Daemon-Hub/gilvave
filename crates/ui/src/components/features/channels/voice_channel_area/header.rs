@@ -59,6 +59,7 @@ where
             div(class="voice-header-server-info") {
                 span { (server_name) }
             }
+            crate::components::pages::home_panel::MobileSearchButton()
         }
     }
 }

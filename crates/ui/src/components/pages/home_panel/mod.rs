@@ -5,6 +5,8 @@ mod gestures;
 mod header;
 mod lightbox;
 mod peel_corner;
+mod search;
+pub(crate) use search::MobileSearchButton;
 mod sync;
 
 pub(crate) use header::header_server_view;
@@ -74,6 +76,7 @@ pub fn HomePanel() -> View {
     CustomTheme::sync_preview_styles(&initial_custom_themes);
 
     let ui_modal_context = UiModalContext {
+        search_open: create_signal(false),
         is_server_settings_open: create_signal(false),
         is_create_channel_open: create_signal(false),
         create_channel_type: create_signal(ChannelType::TEXT),
@@ -146,6 +149,7 @@ pub fn HomePanel() -> View {
         voice: create_signal::<Vec<ChannelView>>(vec![]),
         current: create_signal::<Option<ChannelView>>(None),
         messages: create_signal::<Vec<MessageView>>(vec![]),
+        jump_to: create_signal(None),
         is_direct_exists: create_signal::<Option<bool>>(None),
     };
     provide_context(channel_context);
@@ -294,7 +298,7 @@ pub fn HomePanel() -> View {
     let is_fullbleed: MaybeDyn<bool> =
         (move || is_mobile_device() || !ui_modal_context.is_windowed_mode.get()).into();
 
-    let active_channel_type = create_memo(move || {
+    let active_channel_type = create_selector(move || {
         channel_context
             .current
             .with(|c| c.as_ref().map(|ch| ch.r#type))
@@ -381,20 +385,7 @@ pub fn HomePanel() -> View {
                 div(class="discord-header") {
                     (header_server_view(server_context.current, ui_modal_context))
 
-                    div(class="search-bar") {
-                        span(class="search-bar-icon") {
-                            svg(viewBox="0 0 24 24") {
-                                circle(cx="11", cy="11", r="7")
-                                line(x1="20", y1="20", x2="16.35", y2="16.35")
-                            }
-                        }
-                        input(
-                            r#type="text",
-                            class="search-bar-input",
-                            placeholder="Поиск...",
-                        )
-                        span(class="search-bar-shortcut") { "Ctrl K" }
-                    }
+                    search::MessageSearchBar()
                 }
 
                 div(class=discord_content_class) {
