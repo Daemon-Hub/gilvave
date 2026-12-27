@@ -1,6 +1,8 @@
+use futures_channel::mpsc::{UnboundedSender, unbounded};
+use futures_util::StreamExt;
 use gilvave_core::{
     dto::{
-        command::{CommandArgs, CommandResponse, CommandResult},
+        command::{CachedHistory, CommandArgs, CommandResponse, CommandResult},
         messages::MessageView,
         servers::{ChannelView, ServerSmallPart},
         users::friends::FriendView,
@@ -10,18 +12,39 @@ use gilvave_core::{
 
 use crate::utils::invoke_command;
 
+// Keep SQLite writes ordered even when Tauri schedules its blocking jobs concurrently.
+thread_local! {
+    static MESSAGE_WRITES: UnboundedSender<CommandArgs> = {
+        let (sender, mut receiver) = unbounded::<CommandArgs>();
+        wasm_bindgen_futures::spawn_local(async move {
+            while let Some(command) = receiver.next().await {
+                let _ = invoke_command(command.to_json()).await;
+            }
+        });
+        sender
+    };
+}
+
+fn enqueue(command: CommandArgs) {
+    MESSAGE_WRITES.with(|sender| {
+        if sender.unbounded_send(command).is_err() {
+            tracing::warn!("Message cache worker stopped");
+        }
+    });
+}
+
 pub struct CacheService;
 
 impl CacheService {
     pub async fn get_cached_messages(
         channel_id: ChannelId,
         limit: usize,
-        before: Option<MessageId>,
+        position: CachedHistory,
     ) -> Vec<MessageView> {
         let cmd = CommandArgs::GetCachedMessages {
             channel_id,
             limit,
-            before,
+            position,
         };
         match invoke_command(cmd.to_json()).await {
             CommandResult::Ok(CommandResponse::GetCachedMessages(messages)) => messages,
@@ -29,36 +52,23 @@ impl CacheService {
         }
     }
 
-    pub async fn sync_cached_messages(channel_id: ChannelId, messages: Vec<MessageView>) {
-        let cmd = CommandArgs::SyncCachedMessages {
+    pub fn sync_cached_messages(channel_id: ChannelId, messages: Vec<MessageView>) {
+        enqueue(CommandArgs::SyncCachedMessages {
             channel_id,
             messages,
-        };
-        let _ = invoke_command(cmd.to_json()).await;
+        });
     }
 
-    pub async fn save_cached_message(message: MessageView) {
-        let cmd = CommandArgs::SaveCachedMessage { message };
-        let _ = invoke_command(cmd.to_json()).await;
+    pub fn save_cached_message(message: MessageView) {
+        enqueue(CommandArgs::SaveCachedMessage { message });
     }
 
-    pub async fn update_cached_message(id: MessageId, content: String, edited: bool) {
-        let cmd = CommandArgs::UpdateCachedMessage {
-            id,
-            content,
-            edited,
-        };
-        let _ = invoke_command(cmd.to_json()).await;
+    pub fn delete_cached_message(id: MessageId) {
+        enqueue(CommandArgs::DeleteCachedMessage { id });
     }
 
-    pub async fn delete_cached_message(id: MessageId) {
-        let cmd = CommandArgs::DeleteCachedMessage { id };
-        let _ = invoke_command(cmd.to_json()).await;
-    }
-
-    pub async fn clear_cached_messages(channel_id: ChannelId) {
-        let cmd = CommandArgs::ClearCachedMessages { channel_id };
-        let _ = invoke_command(cmd.to_json()).await;
+    pub fn clear_cached_messages(channel_id: ChannelId) {
+        enqueue(CommandArgs::ClearCachedMessages { channel_id });
     }
 
     pub async fn get_cached_servers() -> Vec<ServerSmallPart> {

@@ -5,7 +5,10 @@ use crate::{
     },
     utils::to_local_datetime,
 };
-use gilvave_core::{dto::messages::MessageView, validation::MESSAGE_COLLAPSE_CHARS};
+use gilvave_core::{
+    dto::messages::{Delivery, MessageView},
+    validation::MESSAGE_COLLAPSE_CHARS,
+};
 use sycamore::prelude::*;
 use wasm_bindgen::JsCast;
 
@@ -107,11 +110,13 @@ pub fn MessageItem(
     if is_last_in_group {
         class_list.push_str(" group-last");
     }
-    if message_view.is_pending {
+    let delivery = message_view.delivery;
+    if delivery.is_pending() {
         class_list.push_str(" is-pending");
-    }
-    if message_view.is_failed {
+    } else if delivery.is_failed() {
         class_list.push_str(" is-failed");
+    } else if delivery == Delivery::Unconfirmed {
+        class_list.push_str(" is-unconfirmed");
     }
 
     let user_profile = use_context::<UserProfileContext>();
@@ -123,18 +128,9 @@ pub fn MessageItem(
             && message_view.author_id == user_profile.user_id.get());
 
     let render_status = move || {
-        if message_view.is_failed {
-            view! {
-                span(class="message-status is-failed", title="Не удалось отправить") {
-                    svg(viewBox="0 0 24 24", fill="none", stroke="currentColor", stroke-width="2.5", stroke-linecap="round", stroke-linejoin="round") {
-                        circle(cx="12", cy="12", r="10")
-                        line(x1="12", y1="8", x2="12", y2="12")
-                        line(x1="12", y1="16", x2="12.01", y2="16")
-                    }
-                    span(class="message-failed-label") { "Не удалось отправить" }
-                }
-            }
-        } else if message_view.is_pending {
+        if delivery.is_failed() || delivery == Delivery::Unconfirmed {
+            view! {}
+        } else if delivery.is_pending() {
             view! {
                 span(class="message-status is-sending", title="Отправляется...") {
                     svg(class="spin-loader-icon", viewBox="0 0 24 24", fill="none", stroke="currentColor", stroke-width="2.5", stroke-linecap="round", stroke-linejoin="round") {
@@ -239,95 +235,44 @@ pub fn MessageItem(
         )
     };
 
-    let full_content = message_view.content.clone();
-    let full_content_attr = full_content.clone();
-    let (clean_full_text, parsed_attachments) =
-        crate::components::common::media::extract_message_media_and_text(&full_content);
-    let is_long = visible_text_len(&clean_full_text) > MESSAGE_COLLAPSE_CHARS;
-    let truncated_content = if is_long {
-        let prefix = truncate_preserving_emoji_tags(&clean_full_text, MESSAGE_COLLAPSE_CHARS);
-        let mut out = format!("{prefix}…");
-        for att in &parsed_attachments {
-            let md = match att {
-                crate::components::common::media::ParsedAttachment::Image { name, url }
-                | crate::components::common::media::ParsedAttachment::Video { name, url } => {
-                    format!("![{name}]({url})")
-                }
-                crate::components::common::media::ParsedAttachment::File { name, file_id, url } => {
-                    if let Some(fid) = file_id {
-                        format!("[{name}](file:{fid})")
-                    } else {
-                        format!("[{name}]({url})")
-                    }
-                }
-            };
-            out.push_str("\n\n");
-            out.push_str(&md);
-        }
-        out
-    } else {
-        String::new()
-    };
-
-    let is_expanded = create_signal(false);
-    let displayed_text = create_memo(move || {
-        if !is_long || is_expanded.get() {
-            full_content.clone()
-        } else {
-            truncated_content.clone()
-        }
+    let (clean_text, attachments) =
+        crate::components::common::media::extract_message_media_and_text(&message_view.content);
+    let is_long = visible_text_len(&clean_text) > MESSAGE_COLLAPSE_CHARS;
+    let truncated = is_long.then(|| {
+        let mut prefix = truncate_preserving_emoji_tags(&clean_text, MESSAGE_COLLAPSE_CHARS);
+        prefix.push('…');
+        prefix
     });
+    let is_expanded = create_signal(false);
 
-    let channel_context = use_context::<ChannelContext>();
-    let reply_view = move || {
-        if let Some(reply_id) = message_view.reply_to_id {
-            let replied_msg = channel_context
-                .messages
-                .with(|msgs| msgs.iter().find(|m| m.id == reply_id).cloned());
-
-            let on_reply_click = move |_| {
-                #[cfg(target_arch = "wasm32")]
-                if let Some(window) = web_sys::window()
-                    && let Some(doc) = window.document()
-                    && let Ok(Some(el)) =
-                        doc.query_selector(&format!("[data-message-id='{}']", reply_id))
-                {
-                    el.scroll_into_view_with_bool(false);
-                    let _ = el.set_attribute("data-highlight", "true");
-                    let el_clone = el.clone();
-                    wasm_bindgen_futures::spawn_local(async move {
-                        gloo_timers::future::sleep(core::time::Duration::from_millis(1500)).await;
-                        let _ = el_clone.remove_attribute("data-highlight");
-                    });
+    let reply_view = if let Some(reply_id) = message_view.reply_to_id {
+        let channel = use_context::<ChannelContext>();
+        let navigation = use_context::<super::messages_area::ReplyNavigation>();
+        let preview = create_selector(move || {
+            channel.messages.with(|rows| {
+                let reply = rows.iter().find(|m| m.id == reply_id)?;
+                let mut snippet: String = reply.content.chars().take(50).collect();
+                if snippet.len() < reply.content.len() {
+                    snippet.push('…');
                 }
-            };
-
-            if let Some(r_msg) = replied_msg {
-                let r_author = r_msg.author_name;
-                let r_snippet = if r_msg.content.chars().count() > 50 {
-                    let s: String = r_msg.content.chars().take(50).collect();
-                    format!("{s}…")
+                Some((format!("@{}", reply.author_name), snippet))
+            })
+        });
+        view! {
+            button(class="message-reply-preview-bar", r#type="button", on:click=move |_| navigation.open(reply_id)) {
+                span(class="reply-spine")
+                (if let Some((author, snippet)) = preview.get_clone() {
+                    view! {
+                        span(class="reply-author-tag") { (author) }
+                        span(class="reply-snippet") { (snippet) }
+                    }
                 } else {
-                    r_msg.content
-                };
-                view! {
-                    div(class="message-reply-preview-bar", on:click=on_reply_click) {
-                        div(class="reply-spine")
-                        span(class="reply-author-tag") { (format!("@{r_author}")) }
-                        span(class="reply-snippet") { (r_snippet) }
-                    }
-                }
-            } else {
-                view! {
-                    div(class="message-reply-preview-bar is-deleted") {
-                        div(class="reply-spine")
-                        span(class="reply-snippet is-deleted") { "Сообщение удалено" }
-                    }
-                }
+                    view! { span(class="reply-snippet") { "Перейти к исходному сообщению" } }
+                })
             }
-        } else {
-            view! {}
         }
+    } else {
+        view! {}
     };
 
     let forward_node = if let Some(fwd) = message_view.parse_forwarded_from() {
@@ -399,11 +344,46 @@ pub fn MessageItem(
         }
     };
 
+    let delivery_notice = match delivery {
+        Delivery::Unconfirmed => view! {
+            div(class="delivery-notice", role="status") { "Сервер не подтвердил доставку" }
+        },
+        Delivery::PreparationFailed => view! {
+            div(class="delivery-notice", role="status") { "Не удалось подготовить сообщение" }
+        },
+        Delivery::Rejected => {
+            let id = message_view.id;
+            let channels = use_context::<ChannelContext>();
+            view! {
+                div(class="delivery-notice", role="status") {
+                    "Не удалось отправить"
+                    button(r#type="button", on:click=move |_| super::chat_input_area::retry_rejected(channels, id)) {
+                        "Отправить снова"
+                    }
+                }
+            }
+        }
+        _ => view! {},
+    };
+
+    let attachment_view = if attachments.is_empty() {
+        view! {}
+    } else {
+        view! {
+            super::attachments::MessageAttachmentsView(
+                attachments=attachments,
+                modal_ctx=modal_context,
+                is_pending=delivery.is_pending(),
+                is_failed=delivery.is_failed(),
+            )
+        }
+    };
+
     view! {
         div(
             class=class_list,
             data-message-id=message_view.id.to_string(),
-            data-message-content=full_content_attr,
+            data-message-content=message_view.content,
             data-author-name=author_name_attr,
             data-author-id=message_view.author_id.map(|id| id.to_string()).unwrap_or_default(),
             data-channel-id=message_view.channel_id.to_string(),
@@ -416,12 +396,12 @@ pub fn MessageItem(
                 div(class="message-bubble", on:click=on_bubble_click) {
                     (move || {
                         let default_pack = modal_context.emoji_pack.get();
-                        let (clean_text, _) = displayed_text.with(|text| {
-                            crate::components::common::media::extract_message_media_and_text(text)
-                        });
-
-                        if !clean_text.is_empty() {
-                            let html_str = render_chat_markdown(&clean_text, default_pack);
+                        let text = match &truncated {
+                            Some(prefix) if !is_expanded.get() => prefix.as_str(),
+                            _ => clean_text.as_str(),
+                        };
+                        if !text.is_empty() {
+                            let html_str = render_chat_markdown(text, default_pack);
                             let el = sycamore::web::tags::div()
                                 .class("message-markdown-content")
                                 .dangerously_set_inner_html(std::borrow::Cow::Owned(html_str));
@@ -430,23 +410,7 @@ pub fn MessageItem(
                             view! {}
                         }
                     })
-                    ({
-                        let (_, attachments) = crate::components::common::media::extract_message_media_and_text(
-                            &message_view.content,
-                        );
-                        if !attachments.is_empty() {
-                            view! {
-                                super::attachments::MessageAttachmentsView(
-                                    attachments=attachments,
-                                    modal_ctx=modal_context,
-                                    is_pending=message_view.is_pending,
-                                    is_failed=message_view.is_failed,
-                                )
-                            }
-                        } else {
-                            view! {}
-                        }
-                    })
+                    (attachment_view)
                     (if is_long {
                         let toggle_label = move || {
                             if is_expanded.get() {
@@ -469,6 +433,7 @@ pub fn MessageItem(
                     })
                     (chained_node)
                 }
+                (delivery_notice)
             }
         }
     }

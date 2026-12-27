@@ -2,7 +2,7 @@
 
 use super::{
     STORAGE_KEY_CLOSE_TO_TRAY, STORAGE_KEY_SHOW_GREETING, STORAGE_KEY_SHOW_QUICK_ACTIONS,
-    STORAGE_KEY_WINDOWED_MODE,
+    STORAGE_KEY_WINDOWED_MODE, STORAGE_KEY_WRAP_MARKDOWN,
 };
 
 pub fn load_close_to_tray() -> bool {
@@ -61,6 +61,22 @@ pub fn save_show_quick_actions(show: bool) {
         let _ = storage.set_item(
             STORAGE_KEY_SHOW_QUICK_ACTIONS,
             if show { "true" } else { "false" },
+        );
+    }
+}
+
+pub fn load_wrap_markdown() -> bool {
+    web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item(STORAGE_KEY_WRAP_MARKDOWN).ok().flatten())
+        .is_none_or(|value| value != "false")
+}
+
+pub fn save_wrap_markdown(enabled: bool) {
+    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = storage.set_item(
+            STORAGE_KEY_WRAP_MARKDOWN,
+            if enabled { "true" } else { "false" },
         );
     }
 }

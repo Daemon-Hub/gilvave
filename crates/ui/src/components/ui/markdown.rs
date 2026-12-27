@@ -1,5 +1,5 @@
 use gilvave_core::files::is_safe_url;
-use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, html};
+use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd, html};
 use std::borrow::Cow;
 use sycamore::prelude::*;
 use sycamore::web::tags::div;
@@ -82,32 +82,15 @@ pub fn render_markdown(md: &str) -> String {
     html_output
 }
 
-/// Предобработка Markdown сообщения для сохранения переводов строк
-fn preprocess_chat_markdown(md: &str) -> String {
-    let mut out = String::with_capacity(md.len() + 64);
-    let mut in_code_block = false;
-
-    for line in md.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_code_block = !in_code_block;
-            out.push_str(line);
-            out.push('\n');
-            continue;
-        }
-
-        out.push_str(line);
-        if !in_code_block && !line.ends_with("  ") {
-            out.push_str("  ");
-        }
-        out.push('\n');
-    }
-
-    out
-}
-
 /// Постобработка HTML сообщения для ссылок и эмодзи
-fn postprocess_chat_html(raw_html: &str, default_pack: EmojiPack) -> String {
+fn postprocess_chat_html(
+    raw_html: &str,
+    default_pack: EmojiPack,
+    tables: &[Vec<String>],
+) -> String {
+    let mut tables = tables.iter();
+    let mut labels = &[][..];
+    let mut column = 0;
     let mut out = String::with_capacity(raw_html.len() + 128);
     let mut remaining = raw_html;
     let mut in_code_depth: usize = 0;
@@ -117,44 +100,35 @@ fn postprocess_chat_html(raw_html: &str, default_pack: EmojiPack) -> String {
             && let Some(end_idx) = remaining.find('>')
         {
             let tag = &remaining[..=end_idx];
-            let tag_bytes = tag.as_bytes();
-
-            if (tag_bytes.len() >= 5 && tag[..5].eq_ignore_ascii_case("<code"))
-                || (tag_bytes.len() >= 4 && tag[..4].eq_ignore_ascii_case("<pre"))
-            {
+            if tag.starts_with("<code") || tag.starts_with("<pre") {
                 in_code_depth += 1;
                 out.push_str(tag);
-            } else if (tag_bytes.len() >= 6 && tag[..6].eq_ignore_ascii_case("</code"))
-                || (tag_bytes.len() >= 5 && tag[..5].eq_ignore_ascii_case("</pre"))
-            {
+            } else if tag == "</code>" || tag == "</pre>" {
                 in_code_depth = in_code_depth.saturating_sub(1);
                 out.push_str(tag);
-            } else if tag_bytes.len() >= 3 && tag[..3].eq_ignore_ascii_case("<a ") {
-                let mut a_tag = String::with_capacity(tag.len() + 40);
-                if let Some(pos) = tag.find("<a ") {
-                    a_tag.push_str(&tag[..pos + 3]);
-                    a_tag.push_str("target=\"_blank\" rel=\"noopener noreferrer\" ");
-                    a_tag.push_str(&tag[pos + 3..]);
-                } else {
-                    a_tag.push_str(tag);
+            } else if tag == "<table>" {
+                labels = tables.next().map_or(&[][..], Vec::as_slice);
+                out.push_str(r#"<div class="markdown-table"><table>"#);
+            } else if tag == "<tr>" {
+                column = 0;
+                out.push_str(tag);
+            } else if let Some(attrs) = tag.strip_prefix("<td") {
+                out.push_str("<td");
+                if let Some(label) = labels.get(column) {
+                    out.push_str(" data-column=\"");
+                    out.push_str(label);
+                    out.push('"');
                 }
-                out.push_str(&a_tag);
-            } else if tag_bytes.len() >= 4 && tag[..4].eq_ignore_ascii_case("<img") {
-                if tag.contains("chat-inline-emoji") {
-                    out.push_str(tag);
-                } else {
-                    let mut img_tag = String::with_capacity(tag.len() + 64);
-                    if let Some(pos) = tag.find("<img") {
-                        img_tag.push_str(&tag[..pos + 4]);
-                        img_tag.push_str(
-                            " class=\"chat-message-image\" loading=\"lazy\" decoding=\"async\"",
-                        );
-                        img_tag.push_str(&tag[pos + 4..]);
-                    } else {
-                        img_tag.push_str(tag);
-                    }
-                    out.push_str(&img_tag);
-                }
+                column += 1;
+                out.push_str(attrs);
+            } else if tag == "</table>" {
+                out.push_str("</table></div>");
+            } else if let Some(attrs) = tag.strip_prefix("<a ") {
+                out.push_str(r#"<a target="_blank" rel="noopener noreferrer" "#);
+                out.push_str(attrs);
+            } else if let Some(attrs) = tag.strip_prefix("<img ") {
+                out.push_str(r#"<img class="chat-message-image" loading="lazy" decoding="async" "#);
+                out.push_str(attrs);
             } else {
                 out.push_str(tag);
             }
@@ -270,12 +244,49 @@ fn postprocess_chat_html(raw_html: &str, default_pack: EmojiPack) -> String {
 
 /// Рендеринг Markdown сообщения с санитизацией HTML/URL, поддержкой ссылок и эмодзи
 pub fn render_chat_markdown(md: &str, default_pack: EmojiPack) -> String {
-    let preprocessed = preprocess_chat_markdown(md);
-    let parser = Parser::new_ext(&preprocessed, markdown_options());
-    let mut html_raw = String::new();
-    html::push_html(&mut html_raw, sanitize_markdown_events(parser));
+    let parser = Parser::new_ext(md, markdown_options());
+    // Narrow bubbles reflow wide rows. Keep a short plain-text label with each value.
+    let mut tables = Vec::new();
+    let mut headings = None;
+    let events = sanitize_markdown_events(parser).map(|event| {
+        match &event {
+            Event::Start(Tag::Table(columns)) => {
+                tables.push(Vec::new());
+                if columns.len() >= 5 {
+                    headings = Some(Vec::<String>::with_capacity(columns.len()));
+                }
+            }
+            Event::Start(Tag::TableCell) => {
+                if let Some(labels) = &mut headings {
+                    labels.push(String::new());
+                }
+            }
+            Event::Text(text) | Event::Code(text) => {
+                if let Some(label) = headings.as_mut().and_then(|labels| labels.last_mut()) {
+                    label.push_str(text);
+                }
+            }
+            Event::End(TagEnd::TableHead) => {
+                if let (Some(mut labels), Some(table)) = (headings.take(), tables.last_mut()) {
+                    for (index, label) in labels.iter_mut().enumerate() {
+                        *label = if label.trim().is_empty() {
+                            format!("Столбец {}", index + 1)
+                        } else {
+                            escape_html_attr(&label[..label.floor_char_boundary(96)])
+                        };
+                    }
+                    *table = labels;
+                }
+            }
+            Event::SoftBreak => return Event::HardBreak,
+            _ => {}
+        }
+        event
+    });
+    let mut html_raw = String::with_capacity(md.len());
+    html::push_html(&mut html_raw, events);
 
-    postprocess_chat_html(&html_raw, default_pack)
+    postprocess_chat_html(&html_raw, default_pack, &tables)
 }
 
 /// Компонент отображения Markdown
@@ -338,6 +349,30 @@ mod tests {
         assert!(html.contains("<pre><code"));
         assert!(html.contains("let x = \"😀\";"));
         assert!(!html.contains("class=\"chat-inline-emoji\""));
+    }
+
+    #[test]
+    fn chat_breaks_do_not_change_tables_or_code() {
+        let md =
+            "один\nдва\n\n| ключ | значение |\n|---|---|\n| A | B |\n\n~~~~\n   a\n    b\n~~~~";
+        let html = render_chat_markdown(md, EmojiPack::Fluent3D);
+        assert_eq!(html.matches("<br />").count(), 1);
+        assert!(html.contains(r#"<div class="markdown-table"><table>"#));
+        assert!(html.contains("<td>B</td>"));
+        assert!(html.contains("</table></div>"));
+        assert!(html.contains("   a\n    b\n"));
+    }
+
+    #[test]
+    fn wide_table_labels_follow_column_order_and_reset_between_tables() {
+        let md = "| **Кто** | `Когда` | A & B | \"Тема\" | |\n|---|:---:|---|---|---|\n| A | B | C | D | E |\n| F | G | H | I | J |\n\n| x | y |\n|---|---|\n| a | b |";
+        let html = render_chat_markdown(md, EmojiPack::Fluent3D);
+        assert_eq!(html.matches("data-column=\"Кто\"").count(), 2);
+        assert!(html.contains("data-column=\"Когда\""));
+        assert!(html.contains("data-column=\"A &amp; B\""));
+        assert!(html.contains("data-column=\"&quot;Тема&quot;\""));
+        assert!(html.contains("data-column=\"Столбец 5\""));
+        assert!(html.contains("<td>a</td>"));
     }
 
     #[test]

@@ -36,22 +36,7 @@ pub(super) async fn sync_servers_to_context(server_context: ServerContext) -> bo
 
 pub(super) async fn sync_profile_to_context(user_profile: UserProfileContext) -> bool {
     if let Ok(user) = Api::get_profile().await {
-        let avatar = user.avatar().to_string();
-        let bio = user.bio().to_string();
-        user_profile.user_id.set(Some(user.id));
-        user_profile.username.set(user.username.clone());
-        user_profile.avatar.set(avatar.clone());
-        user_profile.bio.set(bio.clone());
-
-        if let Some(storage) = web_sys::window()
-            .and_then(|w| w.local_storage().ok())
-            .flatten()
-        {
-            let _ = storage.set_item("gilvave_cached_user_id", &user.id.to_string());
-            let _ = storage.set_item("gilvave_cached_username", &user.username);
-            let _ = storage.set_item("gilvave_cached_avatar", &avatar);
-            let _ = storage.set_item("gilvave_cached_bio", &bio);
-        }
+        user_profile.apply_profile(&user);
 
         if let Ok(friends) = Api::get_friends().await {
             CacheService::sync_cached_friends(friends.clone()).await;

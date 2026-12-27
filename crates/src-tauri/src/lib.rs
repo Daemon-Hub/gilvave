@@ -194,6 +194,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![handler::handle_command])
         .on_window_event(|window, event| {
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            let _ = (window, event);
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<CloseToTrayState>();

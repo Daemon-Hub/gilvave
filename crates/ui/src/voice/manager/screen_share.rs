@@ -49,7 +49,7 @@ impl VoiceManager {
         voice_ctx: VoiceContext,
     ) {
         let on_ended = Closure::<dyn Fn()>::new(move || {
-            let ended_stream = stream.clone();
+            let ended_stream = Clone::clone(&stream);
             wasm_bindgen_futures::spawn_local(async move {
                 if voice_ctx.local_screen_stream.get_clone_untracked().as_ref()
                     == Some(&ended_stream)
@@ -231,7 +231,7 @@ impl VoiceManager {
         }
         let track: MediaStreamTrack = video_tracks.get(0).unchecked_into();
         apply_content_hint(&track, scr_quality);
-        Self::bind_screen_ended_handler(&track, stream.clone(), &on_ended_cell, voice_ctx);
+        Self::bind_screen_ended_handler(&track, Clone::clone(&stream), &on_ended_cell, voice_ctx);
 
         let sender = publisher_pc.add_track_0(&track, &stream);
         apply_video_sender_parameters(&sender, VoiceVideoTrackKind::Screen, scr_quality).await;
@@ -264,16 +264,18 @@ impl VoiceManager {
             };
 
         *scr_quality_cell.borrow_mut() = scr_quality;
-        *scr_stream_cell.borrow_mut() = Some(stream.clone());
+        *scr_stream_cell.borrow_mut() = Some(Clone::clone(&stream));
         *scr_sender_cell.borrow_mut() = Some(sender);
         *scr_audio_sender_cell.borrow_mut() = screen_audio_sender;
 
         voice_ctx.is_screen_sharing.set(true);
-        voice_ctx.local_screen_stream.set(Some(stream.clone()));
+        voice_ctx
+            .local_screen_stream
+            .set(Some(Clone::clone(&stream)));
         let initial_stats = read_video_track_settings(&track).or(native_stats);
         voice_ctx.actual_screen_stats.set(initial_stats);
         if !is_native_capture && initial_stats.is_none() {
-            let track_for_stats = track.clone();
+            let track_for_stats = track;
             let pub_pc_for_stats = publisher_pc.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 gloo_timers::future::TimeoutFuture::new(400).await;
@@ -439,7 +441,7 @@ impl VoiceManager {
             }
             Self::bind_screen_ended_handler(
                 &new_video_track,
-                existing_stream.clone(),
+                Clone::clone(&existing_stream),
                 &on_ended_cell,
                 voice_ctx,
             );

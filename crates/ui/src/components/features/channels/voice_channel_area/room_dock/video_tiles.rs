@@ -11,7 +11,6 @@ pub(super) fn VideoTile(
     #[prop(default)] playback: Option<Signal<bool>>,
 ) -> View {
     let video_ref = create_node_ref();
-    let stream_clone = stream.clone();
     let mounted_video: Rc<std::cell::RefCell<Option<web_sys::HtmlVideoElement>>> =
         Rc::new(std::cell::RefCell::new(None));
     let mounted_video_effect = mounted_video.clone();
@@ -30,7 +29,7 @@ pub(super) fn VideoTile(
             *on_loaded_effect.borrow_mut() = None;
 
             video.set_muted(true);
-            video.set_src_object(Some(&stream_clone));
+            video.set_src_object(Some(&stream));
             if video.ready_state() >= 2
                 && let Some(playing) = playback
             {

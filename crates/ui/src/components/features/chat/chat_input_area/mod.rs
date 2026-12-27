@@ -6,7 +6,7 @@ mod emoji_picker;
 mod send_message;
 
 pub(crate) use emoji_picker::EmojiPicker;
-pub(crate) use send_message::send_channel_message;
+pub(crate) use send_message::{retry_rejected, send_channel_message};
 
 use action_islands::ActionIslands;
 use attach_menu::AttachMenu;

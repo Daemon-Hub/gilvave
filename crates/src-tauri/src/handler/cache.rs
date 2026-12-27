@@ -9,14 +9,14 @@ pub(super) async fn handle_cache_command(command: CommandArgs, db_arc: DbState) 
         CommandArgs::GetCachedMessages {
             channel_id,
             limit,
-            before,
+            position,
         } => {
             run_db_optional_read(
                 db_arc,
                 "get_cached_messages",
                 || CommandResponse::GetCachedMessages(Vec::new()),
                 move |conn| {
-                    crate::database::get_cached_messages(conn, channel_id, limit, before)
+                    crate::database::get_cached_messages(conn, channel_id, limit, position)
                         .map(CommandResponse::GetCachedMessages)
                         .map_err(|e| format!("Failed to get cached messages: {e}"))
                 },

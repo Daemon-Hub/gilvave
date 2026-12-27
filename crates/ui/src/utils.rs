@@ -307,8 +307,7 @@ mod tests {
             reply_to_id: None,
             forwarded_from: None,
             created_at: OffsetDateTime::now_utc(),
-            is_pending: false,
-            is_failed: false,
+            delivery: Default::default(),
         };
         let payload_json = serde_json::to_value(&view).unwrap();
         let event_json = serde_json::json!({

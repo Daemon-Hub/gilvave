@@ -20,6 +20,7 @@
                     margin-bottom: 6px;
 
                     .vscode-setting-category {
+                        @include respond-to(md) { display: none; }
                         color: $color-text-muted;
                         font-weight: $font-weight-medium;
                     }
@@ -197,6 +198,17 @@
                     }
                 }
 
+
+                button.vscode-toggle-row {
+                    @include focus-visible-ring;
+                    width: 100%;
+                    min-height: 44px;
+                    border: none;
+                    background: transparent;
+                    padding: 0;
+                    font: inherit;
+                    text-align: left;
+                }
 
                 .vscode-toggle-row {
                     display: flex;

@@ -2,7 +2,7 @@
 
 use gilvave_core::{
     dto::{
-        command::{CommandArgs, CommandResponse, CommandResult},
+        command::{CachedHistory, CommandArgs, CommandResponse, CommandResult},
         messages::MessageView,
         servers::Server,
         ws::{ServerRecieve, ServerSend},
@@ -115,7 +115,12 @@ fn test_all_command_args_variants_to_json() {
         CommandArgs::GetCachedMessages {
             channel_id: ChannelId::new(),
             limit: 50,
-            before: None,
+            position: CachedHistory::Latest,
+        },
+        CommandArgs::GetCachedMessages {
+            channel_id: ChannelId::new(),
+            limit: 50,
+            position: CachedHistory::Around(MessageId::new()),
         },
         CommandArgs::SyncCachedMessages {
             channel_id: ChannelId::new(),
@@ -132,8 +137,7 @@ fn test_all_command_args_variants_to_json() {
                 reply_to_id: None,
                 forwarded_from: None,
                 created_at: OffsetDateTime::now_utc(),
-                is_pending: false,
-                is_failed: false,
+                delivery: Default::default(),
             },
         },
         CommandArgs::UpdateCachedMessage {
@@ -216,8 +220,7 @@ fn test_ws_server_receive_variants() {
         reply_to_id: None,
         forwarded_from: None,
         created_at: now,
-        is_pending: false,
-        is_failed: false,
+        delivery: Default::default(),
     };
 
     let msg_new = ServerRecieve::MessageNew(message_view.clone());
@@ -251,6 +254,7 @@ fn test_ws_server_send_variants() {
     let send_msg = ServerSend::MessageCreate {
         channel_id: c_id,
         content: "hey".to_string(),
+        client_id: None,
         reply_to_id: None,
         forwarded_from: None,
     };
@@ -260,6 +264,8 @@ fn test_ws_server_send_variants() {
     let send_hist = ServerSend::ChannelHistoryBefore {
         channel_id: c_id,
         timestamp: now,
+        message_id: None,
+        request_id: None,
     };
     let json = serde_json::to_string(&send_hist).unwrap();
     assert!(json.contains("CHANNEL_HISTORY_BEFORE"));

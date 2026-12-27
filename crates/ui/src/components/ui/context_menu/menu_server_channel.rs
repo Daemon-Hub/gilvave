@@ -65,9 +65,7 @@ pub(crate) fn build_dm_menu(
     }
 
     // 3. Clear chat (red danger button)
-    let c_ctx = channel_ctx.cloned();
-    #[allow(unused_variables)]
-    let m_ctx = modal_ctx.cloned();
+    let m_ctx = modal_ctx.copied();
     items.push(ContextMenuItem {
         label: "Очистить чат".to_string(),
         icon: "trash",
@@ -75,23 +73,16 @@ pub(crate) fn build_dm_menu(
         danger: true,
         separator_above: true,
         on_click: Rc::new(move || {
-            if let Some(c) = c_ctx.as_ref()
-                && c.current
-                    .with(|cur| cur.as_ref().is_some_and(|ch| ch.id == ch_id))
-            {
-                c.messages.set(vec![]);
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                let m = m_ctx;
-                wasm_bindgen_futures::spawn_local(async move {
-                    crate::cache::CacheService::clear_cached_messages(ch_id).await;
-                    let _ = crate::gateway::service::WsService::clear_channel_messages(ch_id).await;
-                    if let Some(m) = m.as_ref() {
-                        super::clipboard::show_toast(m, false, "История чата очищена".to_string());
-                    }
-                });
-            }
+            let modal = m_ctx;
+            wasm_bindgen_futures::spawn_local(async move {
+                if crate::gateway::service::WsService::clear_channel_messages(ch_id)
+                    .await
+                    .is_err()
+                    && let Some(modal) = modal
+                {
+                    super::clipboard::show_toast(&modal, true, "Не удалось очистить чат".into());
+                }
+            });
         }),
     });
 

@@ -421,8 +421,7 @@ fn test_message_view_serialization() {
         reply_to_id: None,
         forwarded_from: None,
         created_at: now,
-        is_pending: false,
-        is_failed: false,
+        delivery: Default::default(),
     };
 
     let json = serde_json::to_string(&msg).unwrap();
@@ -461,8 +460,7 @@ fn test_message_view_reply_and_forward() {
         reply_to_id: Some(reply_id),
         forwarded_from: Some(fwd_json),
         created_at: now,
-        is_pending: false,
-        is_failed: false,
+        delivery: Default::default(),
     };
 
     let json = serde_json::to_string(&msg).unwrap();
@@ -486,10 +484,85 @@ fn test_message_view_backward_compatibility() {
     }"#;
     let parsed: MessageView = serde_json::from_str(raw).unwrap();
     assert!(!parsed.edited);
-    assert!(!parsed.is_pending);
+    assert!(parsed.delivery.is_confirmed());
     assert_eq!(parsed.reply_to_id, None);
     assert_eq!(parsed.forwarded_from, None);
     assert_eq!(parsed.parse_forwarded_from(), None);
+}
+
+#[test]
+fn history_commands_include_the_request_and_exact_cursor() {
+    use gilvave_core::dto::ws::HistoryPosition;
+
+    let channel = ChannelId(test_uuid());
+    let id = MessageId(test_uuid_2());
+    let request = Uuid::from_u128(42);
+    let time = OffsetDateTime::from_unix_timestamp_nanos(123_456_789).unwrap();
+    for (position, op) in [
+        (HistoryPosition::Latest, "CHANNEL_HISTORY_LATEST"),
+        (HistoryPosition::Around(id), "CHANNEL_HISTORY_AROUND"),
+        (HistoryPosition::Before(time, id), "CHANNEL_HISTORY_BEFORE"),
+        (HistoryPosition::After(time, id), "CHANNEL_HISTORY_AFTER"),
+    ] {
+        let payload = serde_json::to_value(position.command(channel, request)).unwrap();
+        assert_eq!(payload["op"], op);
+        let data = &payload["d"];
+        assert_eq!(data["channel_id"], TEST_UUID);
+        assert_eq!(data["request_id"], request.to_string());
+        assert_eq!(
+            data.get("message_id").and_then(|v| v.as_str()),
+            (position != HistoryPosition::Latest).then_some(TEST_UUID_2)
+        );
+        assert_eq!(
+            data.get("timestamp").and_then(|v| v.as_str()),
+            matches!(
+                position,
+                HistoryPosition::Before(..) | HistoryPosition::After(..)
+            )
+            .then_some("1970-01-01T00:00:00.123456789Z")
+        );
+    }
+}
+
+#[test]
+fn history_responses_identify_empty_pages_and_failures() {
+    use gilvave_core::dto::ws::ServerRecieve;
+    let base = serde_json::json!({"channel_id": TEST_UUID, "request_id": TEST_UUID_2});
+    let failure = serde_json::json!({"op": "CHANNEL_HISTORY_FAILED", "d": base});
+    assert!(matches!(serde_json::from_value(failure).unwrap(),
+        ServerRecieve::ChannelHistoryFailed { channel_id, request_id }
+            if channel_id == ChannelId(test_uuid()) && request_id == test_uuid_2()));
+    for newer in [None, Some(true)] {
+        let mut data = base.clone();
+        data["messages"] = serde_json::json!([]);
+        data["has_more"] = serde_json::json!(false);
+        if let Some(value) = newer {
+            data["has_newer"] = serde_json::json!(value);
+        }
+        let page = serde_json::json!({"op": "CHANNEL_HISTORY_PAGE", "d": data});
+        assert!(matches!(serde_json::from_value(page).unwrap(),
+            ServerRecieve::ChannelHistoryPage { channel_id, request_id, messages, has_more: false, has_newer }
+                if channel_id == ChannelId(test_uuid()) && request_id == test_uuid_2()
+                   && messages.is_empty() && has_newer == newer.unwrap_or(false)));
+    }
+}
+
+#[test]
+fn send_results_correlate_the_temporary_id_with_server_time() {
+    use gilvave_core::dto::ws::ServerRecieve;
+    let id = Uuid::from_u128(7);
+    let mut data = serde_json::json!({"channel_id": TEST_UUID, "client_id": TEST_UUID_2});
+    let rejected = serde_json::json!({"op": "MESSAGE_REJECTED", "d": data});
+    assert!(matches!(serde_json::from_value(rejected).unwrap(),
+        ServerRecieve::MessageRejected { channel_id, client_id }
+            if channel_id == ChannelId(test_uuid()) && client_id == MessageId(test_uuid_2())));
+    data["message_id"] = serde_json::json!(id);
+    data["created_at"] = serde_json::json!("1970-01-01T00:00:00.123456Z");
+    let accepted = serde_json::json!({"op": "MESSAGE_ACCEPTED", "d": data});
+    assert!(matches!(serde_json::from_value(accepted).unwrap(),
+        ServerRecieve::MessageAccepted { channel_id, client_id, message_id, created_at }
+            if channel_id == ChannelId(test_uuid()) && client_id == MessageId(test_uuid_2())
+                && message_id == MessageId(id) && created_at.unix_timestamp_nanos() == 123_456_000));
 }
 
 #[test]

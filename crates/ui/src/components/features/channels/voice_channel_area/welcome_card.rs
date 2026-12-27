@@ -29,7 +29,7 @@ where
 
             h2(class="voice-welcome-title") { (channel_name) }
             p(class="voice-welcome-desc") {
-                "Вы выбрали голосовой канал. Подключитесь, чтобы разговаривать с участниками сервера и слушать других."
+                "Подключитесь, чтобы слышать других участников и говорить с ними."
             }
 
             div(class="voice-specs-row") {
@@ -51,7 +51,7 @@ where
                 }
                 div(class="spec-item") {
                     span(class="spec-icon") { HeadphonesIcon() }
-                    span { "Голос Opus 64 kbps, экран стерео" }
+                    span { "Opus 64 кбит/с" }
                 }
             }
 
@@ -65,7 +65,7 @@ where
                     (if is_connecting.get() {
                         "Подключение..."
                     } else {
-                        "Подключиться к голосовому каналу"
+                        "Подключиться"
                     })
                 }
             }

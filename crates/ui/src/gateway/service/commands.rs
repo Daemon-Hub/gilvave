@@ -149,32 +149,16 @@ impl WsService {
         content: String,
         reply_to_id: Option<MessageId>,
         forwarded_from: Option<serde_json::Value>,
+        client_id: Option<MessageId>,
     ) -> Result<(), ErrorInfo> {
-        web_sys::console::log_1(
-            &format!(
-                "[WS SERVICE] message_create called: channel_id={channel_id}, content={content}, reply_to={reply_to_id:?}"
-            )
-            .into(),
-        );
-        match send_command(ServerSend::MessageCreate {
+        send_command(ServerSend::MessageCreate {
             channel_id,
             content,
             reply_to_id,
             forwarded_from,
+            client_id,
         })
         .await
-        {
-            Ok(()) => {
-                web_sys::console::log_1(&"[WS SERVICE] unbounded_send MessageCreate OK".into());
-                Ok(())
-            }
-            Err(err) => {
-                web_sys::console::error_1(
-                    &format!("[WS SERVICE] message_create ERR: {}", err.message()).into(),
-                );
-                Err(err)
-            }
-        }
     }
 
     pub async fn check_direct_channel(channel_id: ChannelId) -> Result<(), ErrorInfo> {
@@ -188,19 +172,14 @@ impl WsService {
         channel_id: ChannelId,
         content: String,
         reply_to_id: Option<MessageId>,
-        forwarded_from: Option<serde_json::Value>,
+        client_id: MessageId,
     ) -> Result<(), ErrorInfo> {
-        web_sys::console::log_1(
-            &format!(
-                "[WS SERVICE] init_direct_by_message called: channel_id={channel_id}, content={content}"
-            )
-            .into(),
-        );
         send_command(ServerSend::InitDirectByMessage {
             channel_id,
             content,
             reply_to_id,
-            forwarded_from,
+            forwarded_from: None,
+            client_id: Some(client_id),
         })
         .await
     }
@@ -210,12 +189,6 @@ impl WsService {
         message_id: MessageId,
         content: String,
     ) -> Result<(), ErrorInfo> {
-        web_sys::console::log_1(
-            &format!(
-                "[WS SERVICE] message_update called: channel_id={channel_id}, message_id={message_id}, content={content}"
-            )
-            .into(),
-        );
         send_command(ServerSend::MessageUpdate {
             channel_id,
             message_id,
@@ -245,31 +218,11 @@ impl WsService {
         send_command(ServerSend::ClearChannelMessages { channel_id }).await
     }
 
-    pub async fn channel_history_before(
+    pub async fn channel_history(
         channel_id: ChannelId,
-        timestamp: time::OffsetDateTime,
+        request_id: gilvave_core::uuid::Uuid,
+        position: gilvave_core::dto::ws::HistoryPosition,
     ) -> Result<(), ErrorInfo> {
-        web_sys::console::log_1(
-            &format!("[WS SERVICE] channel_history_before called: channel_id={channel_id}").into(),
-        );
-        send_command(ServerSend::ChannelHistoryBefore {
-            channel_id,
-            timestamp,
-        })
-        .await
-    }
-
-    pub async fn channel_history_after(
-        channel_id: ChannelId,
-        timestamp: time::OffsetDateTime,
-    ) -> Result<(), ErrorInfo> {
-        web_sys::console::log_1(
-            &format!("[WS SERVICE] channel_history_after called: channel_id={channel_id}").into(),
-        );
-        send_command(ServerSend::ChannelHistoryAfter {
-            channel_id,
-            timestamp,
-        })
-        .await
+        send_command(position.command(channel_id, request_id)).await
     }
 }

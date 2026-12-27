@@ -55,11 +55,10 @@ class MainActivity : TauriActivity() {
 
     val content = findViewById<View>(android.R.id.content)
     ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
-      val topInset = insets.getInsets(
-        WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()
-      ).top
-      val bottomInset = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
-      view.setPadding(0, topInset, 0, bottomInset)
+      val bars = insets.getInsets(
+        WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+      )
+      view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
       insets
     }
 

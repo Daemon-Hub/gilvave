@@ -1,7 +1,7 @@
 //! Logic for sending, updating, and dispatching channel messages with deferred attachment uploads.
 
 use futures_util::future::join_all;
-use sycamore::{futures::spawn_local_scoped, prelude::*};
+use sycamore::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::HtmlElement;
 
@@ -9,18 +9,30 @@ use crate::{
     components::common::{ChannelContext, UiModalContext, UserProfileContext},
     gateway::service::WsService,
 };
-use gilvave_core::ids::MessageId;
+use gilvave_core::{
+    dto::messages::Delivery,
+    ids::{ChannelId, MessageId},
+};
 
 pub(crate) fn send_channel_message(
     channel_context: ChannelContext,
     modal_context: UiModalContext,
     draft_message: Signal<String>,
-    _user_profile: UserProfileContext,
+    user_profile: UserProfileContext,
     container: Option<NodeRef>,
 ) {
-    let Some(channel_id) = channel_context.current.with(|c| c.as_ref().map(|ch| ch.id)) else {
+    let Some((channel_id, is_direct)) = channel_context.current.with(|c| {
+        c.as_ref().map(|ch| {
+            (
+                ch.id,
+                ch.r#type == gilvave_core::dto::servers::channels::ChannelType::DIRECT
+                    || ch.name.starts_with('@'),
+            )
+        })
+    }) else {
         return;
     };
+    let initialize_direct = is_direct && channel_context.is_direct_exists.get() != Some(true);
 
     if modal_context.is_uploading_attachment.get() {
         return;
@@ -54,7 +66,7 @@ pub(crate) fn send_channel_message(
 
     // 1. Редактирование существующего сообщения
     if let Some(edit_msg) = editing {
-        spawn_local_scoped(async move {
+        wasm_bindgen_futures::spawn_local(async move {
             let mut final_content = raw_text.trim().to_string();
 
             if !attachments.is_empty() {
@@ -220,15 +232,14 @@ pub(crate) fn send_channel_message(
     let optimistic_msg = gilvave_core::dto::messages::MessageView {
         id: optimistic_id,
         channel_id,
-        author_id: _user_profile.user_id.get(),
-        author_name: _user_profile.username.get_clone(),
+        author_id: user_profile.user_id.get(),
+        author_name: user_profile.username.get_clone(),
         content: optimistic_content,
         edited: false,
         reply_to_id: reply_to,
         forwarded_from: None,
         created_at: time::OffsetDateTime::now_utc(),
-        is_pending: true,
-        is_failed: false,
+        delivery: Delivery::Preparing,
     };
 
     // Мгновенно добавляем сообщение в чат
@@ -267,10 +278,7 @@ pub(crate) fn send_channel_message(
 
     let ch_ctx = channel_context;
     let m_ctx = modal_context;
-    spawn_local_scoped(async move {
-        // Уступаем квант времени (20 мс) браузеру для отрисовки оптимистичного сообщения и спинеров загрузки
-        gloo_timers::future::sleep(core::time::Duration::from_millis(20)).await;
-
+    wasm_bindgen_futures::spawn_local(async move {
         let mut uploaded_snippets = Vec::with_capacity(attachments.len());
         let mut upload_err: Option<String> = None;
 
@@ -338,12 +346,7 @@ pub(crate) fn send_channel_message(
             }
 
             if let Some(err_msg) = upload_err {
-                ch_ctx.messages.update(|list| {
-                    if let Some(m) = list.iter_mut().find(|m| m.id == optimistic_id) {
-                        m.is_pending = false;
-                        m.is_failed = true;
-                    }
-                });
+                preparation_failed(ch_ctx, optimistic_id);
                 crate::components::ui::context_menu::clipboard::show_toast(&m_ctx, true, err_msg);
                 return;
             }
@@ -363,12 +366,7 @@ pub(crate) fn send_channel_message(
             Ok(s) => s,
             Err(e) => {
                 web_sys::console::warn_1(&format!("[MESSAGES_AREA] validation failed: {e}").into());
-                ch_ctx.messages.update(|list| {
-                    if let Some(m) = list.iter_mut().find(|m| m.id == optimistic_id) {
-                        m.is_pending = false;
-                        m.is_failed = true;
-                    }
-                });
+                preparation_failed(ch_ctx, optimistic_id);
                 return;
             }
         };
@@ -376,38 +374,103 @@ pub(crate) fn send_channel_message(
         for att in &attachments {
             att.revoke();
         }
-
-        let is_direct = ch_ctx.current.with(|c| {
-            c.as_ref().is_some_and(|ch| {
-                ch.r#type == gilvave_core::dto::servers::channels::ChannelType::DIRECT
-                    || ch.name.starts_with('@')
-            })
-        });
-        let direct_uninitialized = is_direct && ch_ctx.is_direct_exists.get() == Some(false);
-
-        let res = if direct_uninitialized {
-            let send_res =
-                WsService::init_direct_by_message(channel_id, sanitized, reply_to, None).await;
-            if send_res.is_ok() {
-                ch_ctx.is_direct_exists.set(Some(true));
-                let _ = WsService::join_channel(channel_id).await;
-            }
-            send_res
-        } else {
-            let send_res = WsService::message_create(channel_id, sanitized, reply_to, None).await;
-            if send_res.is_ok() && is_direct {
-                ch_ctx.is_direct_exists.set(Some(true));
-            }
-            send_res
-        };
-
-        if res.is_err() {
-            ch_ctx.messages.update(|list| {
-                if let Some(m) = list.iter_mut().find(|m| m.id == optimistic_id) {
-                    m.is_pending = false;
-                    m.is_failed = true;
-                }
-            });
+        if !ch_ctx.messages.is_alive() {
+            return;
         }
+        ch_ctx.messages.update(|list| {
+            if let Some(pending) = list.iter_mut().find(|m| m.id == optimistic_id) {
+                if pending.content != sanitized {
+                    pending.content.clone_from(&sanitized);
+                }
+                pending.delivery = Delivery::AwaitingAck;
+            }
+        });
+        submit(
+            ch_ctx,
+            channel_id,
+            initialize_direct,
+            sanitized,
+            reply_to,
+            optimistic_id,
+        )
+        .await;
     });
+}
+
+fn preparation_failed(channels: ChannelContext, id: MessageId) {
+    if channels.messages.is_alive() {
+        channels.messages.update(|list| {
+            if let Some(m) = list.iter_mut().find(|m| m.id == id) {
+                m.delivery = Delivery::PreparationFailed;
+            }
+        });
+    }
+}
+
+pub(crate) fn retry_rejected(channels: ChannelContext, id: MessageId) {
+    let Some((channel_id, direct)) = channels.current.with_untracked(|c| {
+        c.as_ref().map(|ch| {
+            (
+                ch.id,
+                ch.r#type == gilvave_core::dto::servers::channels::ChannelType::DIRECT
+                    || ch.name.starts_with('@'),
+            )
+        })
+    }) else {
+        return;
+    };
+    let initialize_direct = direct && channels.is_direct_exists.get_untracked() != Some(true);
+    let next_id = MessageId::new();
+    let target = channels.messages.update(|list| {
+        let row = list.iter_mut().find(|m| {
+            m.id == id && m.channel_id == channel_id && m.delivery == Delivery::Rejected
+        })?;
+        row.id = next_id;
+        row.delivery = Delivery::AwaitingAck;
+        Some((row.content.clone(), row.reply_to_id))
+    });
+    if let Some((content, reply_to)) = target {
+        wasm_bindgen_futures::spawn_local(submit(
+            channels,
+            channel_id,
+            initialize_direct,
+            content,
+            reply_to,
+            next_id,
+        ));
+    }
+}
+
+async fn submit(
+    channels: ChannelContext,
+    channel_id: ChannelId,
+    initialize_direct: bool,
+    content: String,
+    reply_to: Option<MessageId>,
+    client_id: MessageId,
+) {
+    let result = if initialize_direct {
+        WsService::init_direct_by_message(channel_id, content, reply_to, client_id).await
+    } else {
+        WsService::message_create(channel_id, content, reply_to, None, Some(client_id)).await
+    };
+    // Only a failed enqueue or an explicit rejection is safe to retry.
+    let delivery = if result.is_err() {
+        Delivery::Rejected
+    } else {
+        gloo_timers::future::TimeoutFuture::new(30_000).await;
+        Delivery::Unconfirmed
+    };
+    if channels.messages.is_alive()
+        && let Some(index) = channels.messages.with_untracked(|list| {
+            list.iter()
+                .rposition(|m| m.id == client_id && m.delivery == Delivery::AwaitingAck)
+        })
+    {
+        channels.messages.update(|list| {
+            if let Some(row) = list.get_mut(index) {
+                row.delivery = delivery;
+            }
+        });
+    }
 }

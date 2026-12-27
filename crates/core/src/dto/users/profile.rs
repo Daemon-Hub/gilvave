@@ -43,6 +43,15 @@ impl UserView {
         }
     }
 
+    #[must_use]
+    pub fn banner(&self) -> &str {
+        self.profile
+            .settings
+            .get("banner")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    }
+
     pub fn bio(&self) -> &str {
         if !self.profile.bio.is_empty() {
             &self.profile.bio
@@ -85,4 +94,24 @@ pub struct UpdateProfileInfo {
     pub avatar: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub banner: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_banner_is_optional_and_independent_from_other_settings()
+    -> Result<(), serde_json::Error> {
+        let mut user: UserView = serde_json::from_value(serde_json::json!({
+            "id": UserId::new(), "username": "test", "email": "test@example.invalid", "is_active": true,
+        }))?;
+        assert_eq!(user.banner(), "");
+        user.profile.settings =
+            serde_json::json!({"theme":"light", "banner":"https://example.org/banner.webp"});
+        assert_eq!(user.banner(), "https://example.org/banner.webp");
+        user.profile.settings["banner"] = Value::Null;
+        assert_eq!(user.banner(), "");
+        Ok(())
+    }
 }

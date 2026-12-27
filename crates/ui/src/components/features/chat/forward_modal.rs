@@ -129,6 +129,7 @@ pub fn ForwardMessageModal() -> View {
                 msg.content,
                 None,
                 fwd_val,
+                None,
             )
             .await;
         });

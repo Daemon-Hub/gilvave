@@ -1,638 +1,675 @@
 use futures_util::StreamExt;
 use sycamore::{futures::spawn_local_scoped, prelude::*, web::queue_microtask};
 use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::spawn_local;
 use web_sys::HtmlElement;
 
 use crate::{
     cache::CacheService,
-    components::common::{ChannelContext, UiModalContext, UserProfileContext},
+    components::common::{ChannelContext, UiModalContext},
     gateway::{
-        handler::{GatewayEvent, subscribe_gateway_events},
+        handler::{ChatEvent, subscribe_chat_events},
         service::WsService,
     },
+    utils::is_tauri,
 };
-use gilvave_core::ids::{ChannelId, MessageId};
+use gilvave_core::{
+    dto::{
+        command::CachedHistory,
+        messages::{Delivery, MessageView},
+        servers::channels::ChannelType,
+        ws::HistoryPosition,
+    },
+    ids::{ChannelId, MessageId},
+    uuid::Uuid,
+};
 
 use super::super::chat_scroll::{
-    ChannelScrollAnchor, apply_channel_scroll_anchor, determine_channel_target_scroll,
-    execute_initial_scroll_restoration, find_top_visible_message, get_channel_last_read,
-    save_channel_scroll_state,
+    ChannelScrollAnchor, ReadMarker, SavedPosition, apply_channel_scroll_anchor,
+    determine_target_scroll_pure, find_top_visible_message, get_channel_last_read,
+    get_channel_scroll_state, save_channel_last_read, save_channel_scroll_state,
 };
-use super::save_channel_last_read;
+use super::history::{History, Load, PageRange, Request, last_confirmed};
+
+#[derive(Clone, Copy)]
+pub(super) enum Restore {
+    Open(SavedPosition),
+    Reply(MessageId),
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct ChannelFeedState {
+    pub modal: UiModalContext,
+    pub channels: ChannelContext,
+    pub container: NodeRef,
     pub unread_marker_id: Signal<Option<MessageId>>,
-    pub initial_scroll_performed: Signal<bool>,
-    pub saved_read_marker: Signal<Option<(Option<MessageId>, Option<i64>)>>,
-    pub active_target_anchor: Signal<Option<ChannelScrollAnchor>>,
-    pub prev_channel_id: Signal<Option<ChannelId>>,
-    pub is_loading_history: Signal<bool>,
-    pub has_more_before: Signal<bool>,
-    pub is_loading_after: Signal<bool>,
-    pub has_more_after: Signal<bool>,
-    pub pending_before_channel: Signal<Option<ChannelId>>,
-    pub pending_after_channel: Signal<Option<ChannelId>>,
+    pub history: Signal<History>,
+    pub restoring: Signal<Option<Restore>>,
+    pub saved_read_marker: Signal<Option<ReadMarker>>,
+    pub resize_anchor: Signal<Option<ChannelScrollAnchor>>,
+    pub position_timer: Signal<Option<gloo_timers::callback::Timeout>>,
 }
 
-pub(super) fn persist_channel_scroll_position(
-    channel_id: ChannelId,
-    channel_context: ChannelContext,
-    el: &HtmlElement,
-) {
-    const SCROLL_THRESHOLD: i32 = 50;
-    let is_bottom =
-        (el.scroll_height() - el.client_height() - el.scroll_top()).abs() <= SCROLL_THRESHOLD;
-    let fits_screen = el.scroll_height() <= el.client_height() + 20;
+impl ChannelFeedState {
+    fn current(self) -> Option<ChannelId> {
+        self.channels
+            .current
+            .with_untracked(|c| c.as_ref().map(|ch| ch.id))
+    }
 
-    if is_bottom || fits_screen {
-        if let Some(last_msg) = channel_context
+    fn active(self, channel: ChannelId) -> bool {
+        self.history.is_alive() && self.current() == Some(channel)
+    }
+
+    fn element(self) -> Option<HtmlElement> {
+        self.container.try_get().map(|el| el.unchecked_into())
+    }
+
+    fn update(self, change: impl FnOnce(&mut History, &mut Vec<MessageView>)) {
+        let mut history = self.history.replace_silent(History::default());
+        batch(|| {
+            self.channels
+                .messages
+                .update(|list| change(&mut history, list));
+            self.history.set(history);
+        });
+    }
+
+    fn ready(self) -> bool {
+        self.restoring.get_untracked().is_none()
+    }
+
+    pub fn persist(self, channel_id: ChannelId, el: &HtmlElement) {
+        if !self.ready() {
+            return;
+        }
+        let bottom = el.scroll_height() - el.client_height() - el.scroll_top() <= 50;
+        if bottom && !self.history.with_untracked(|h| h.newer) {
+            self.mark_tail_read(channel_id);
+        } else if let (Some(id), offset) = find_top_visible_message(el) {
+            self.resize_anchor
+                .set_silent(Some(ChannelScrollAnchor::Message {
+                    message_id: id,
+                    offset,
+                }));
+            save_channel_scroll_state(channel_id, SavedPosition::Message { id, offset });
+        }
+    }
+
+    // Rotation and the soft keyboard change the viewport before the next scroll event.
+    pub fn observe_size(self) {
+        let Some(el) = self.element() else { return };
+        let callback = wasm_bindgen::closure::Closure::<dyn Fn()>::new(move || {
+            if self.history.is_alive()
+                && self.ready()
+                && let Some(anchor) = self.resize_anchor.get_untracked()
+                && let Some(container) = self.element()
+                && container.client_height() > 0
+            {
+                apply_channel_scroll_anchor(&container, &anchor);
+                if container.scroll_height() <= container.client_height() + 1 {
+                    self.load_near_edge(true, true);
+                }
+            }
+        });
+        if let Ok(observer) = web_sys::ResizeObserver::new(callback.as_ref().unchecked_ref()) {
+            observer.observe(&el);
+            on_cleanup(move || {
+                observer.disconnect();
+                drop(callback);
+            });
+        }
+    }
+
+    fn mark_tail_read(self, channel_id: ChannelId) {
+        self.resize_anchor
+            .set_silent(Some(ChannelScrollAnchor::Bottom));
+        let last = self
+            .channels
             .messages
-            .with_untracked(|m| m.last().cloned())
+            .with_untracked(|list| last_confirmed(list).map(|m| (m.id, m.created_at)));
+        if let Some((id, created_at)) = last {
+            save_channel_last_read(channel_id, id, created_at);
+        }
+        save_channel_scroll_state(channel_id, SavedPosition::Bottom);
+    }
+
+    pub fn scroll(self, el: HtmlElement) {
+        let Some(channel_id) = self.current() else {
+            return;
+        };
+        if !self.ready() {
+            return;
+        }
+        let top = el.scroll_top();
+        let remaining = el.scroll_height() - el.client_height() - top;
+        self.load_near_edge(top <= 160, remaining <= 160);
+        // Avoid a DOM search and three synchronous localStorage writes per scroll tick.
+        self.position_timer
+            .set_silent(Some(gloo_timers::callback::Timeout::new(140, move || {
+                if self.active(channel_id) {
+                    self.persist(channel_id, &el);
+                }
+            })));
+    }
+
+    fn load_near_edge(self, top: bool, bottom: bool) {
+        let next = self.history.with_untracked(|history| {
+            self.channels
+                .messages
+                .with_untracked(|list| history.next(list, top, bottom))
+        });
+        if let Some(position) = next {
+            self.request(position);
+        }
+    }
+
+    fn highlight(self, id: MessageId) {
+        if let Some(el) = self.element()
+            && let Ok(Some(row)) = el.query_selector(&format!(".message[data-message-id='{id}']"))
         {
-            save_channel_last_read(
-                channel_id,
-                last_msg.id,
-                last_msg.created_at.unix_timestamp(),
-            );
+            let _ = row.set_attribute("data-highlight", "true");
+            spawn_local(async move {
+                gloo_timers::future::TimeoutFuture::new(1500).await;
+                let _ = row.remove_attribute("data-highlight");
+            });
         }
-        save_channel_scroll_state(channel_id, true, None, 0);
-    } else {
-        let (anchor_id, offset) = find_top_visible_message(el);
-        if let Some(a_id) = anchor_id {
-            save_channel_scroll_state(channel_id, false, Some(a_id), offset);
+    }
+
+    pub fn open_reply(self, id: MessageId) {
+        if let Some(el) = self.element()
+            && let Ok(Some(row)) = el.query_selector(&format!(".message[data-message-id='{id}']"))
+        {
+            row.scroll_into_view_with_bool(false);
+            self.highlight(id);
+        } else {
+            self.position_timer.set_silent(None);
+            self.restoring.set(Some(Restore::Reply(id)));
+            self.request(HistoryPosition::Around(id));
         }
+    }
+
+    pub fn jump_to_latest(self) {
+        if let Some(channel_id) = self.current() {
+            self.position_timer.set_silent(None);
+            save_channel_scroll_state(channel_id, SavedPosition::Bottom);
+            self.restoring
+                .set(Some(Restore::Open(SavedPosition::Bottom)));
+            self.saved_read_marker.set(None);
+            self.request(HistoryPosition::Latest);
+        }
+    }
+
+    fn open(self, channel_id: ChannelId) -> CachedHistory {
+        let saved = get_channel_scroll_state(channel_id);
+        self.restoring.set(Some(Restore::Open(saved)));
+        match saved {
+            SavedPosition::Message { id, .. } => {
+                self.request(HistoryPosition::Around(id));
+                CachedHistory::Around(id)
+            }
+            SavedPosition::Bottom => {
+                self.request(HistoryPosition::Latest);
+                CachedHistory::Latest
+            }
+        }
+    }
+
+    pub fn request(self, position: HistoryPosition) {
+        let Some(channel_id) = self.current() else {
+            return;
+        };
+        let request = self.history.update(|h| h.begin(channel_id, position));
+        spawn_local(async move {
+            if !self.waiting_for(request) {
+                return;
+            }
+            if matches!(
+                position,
+                HistoryPosition::Latest | HistoryPosition::Around(_)
+            ) {
+                let _ = WsService::join_channel(channel_id).await;
+                if self.active(channel_id)
+                    && self.channels.current.with_untracked(|c| {
+                        c.as_ref().is_some_and(|ch| {
+                            ch.r#type == ChannelType::DIRECT || ch.name.starts_with('@')
+                        })
+                    })
+                {
+                    let _ = WsService::check_direct_channel(channel_id).await;
+                }
+            }
+            if !self.waiting_for(request) {
+                return;
+            }
+            if WsService::channel_history(channel_id, request.id, position)
+                .await
+                .is_ok()
+            {
+                gloo_timers::future::TimeoutFuture::new(15_000).await;
+            }
+            if self.waiting_for(request) {
+                self.history.update(|h| h.fail(channel_id, request.id));
+            }
+        });
+    }
+
+    fn waiting_for(self, request: Request) -> bool {
+        self.active(request.channel_id)
+            && self
+                .history
+                .with_untracked(|h| h.pending(request.channel_id, request.id).is_some())
+    }
+
+    fn initial_scroll(self, channel_id: ChannelId, preview: bool) {
+        let (Some(el), Some(restore)) = (self.element(), self.restoring.get_untracked()) else {
+            return;
+        };
+        let position = match restore {
+            Restore::Open(saved) => saved,
+            Restore::Reply(id) => SavedPosition::Message { id, offset: -36 },
+        };
+        let saved = self.saved_read_marker.get_untracked();
+        let (anchor, marker) = self
+            .channels
+            .messages
+            .with_untracked(|list| determine_target_scroll_pure(position, saved, list));
+        self.unread_marker_id.set(marker);
+        // A cached preview is provisional. Only the requested server window can
+        // mark messages as read or replace the stored pixel offset.
+        if preview {
+            apply_channel_scroll_anchor(&el, &anchor);
+            return;
+        }
+        self.restoring.set(None);
+        self.resize_anchor.set_silent(Some(anchor));
+        if !apply_channel_scroll_anchor(&el, &anchor)
+            && !matches!(anchor, ChannelScrollAnchor::Bottom)
+            && self.history.with_untracked(|h| h.newer)
+        {
+            self.restoring.set(Some(restore));
+            self.load_near_edge(false, true);
+            return;
+        }
+        if let Restore::Reply(id) = restore {
+            self.highlight(id);
+        }
+        if saved.is_none() || matches!(restore, Restore::Reply(_)) {
+            self.persist(channel_id, &el);
+        }
+    }
+
+    fn page(
+        self,
+        channel_id: ChannelId,
+        request_id: Uuid,
+        messages: Vec<MessageView>,
+        has_more: bool,
+        has_newer: bool,
+    ) {
+        if !self.active(channel_id) {
+            return;
+        }
+        let Some(position) = self
+            .history
+            .with_untracked(|h| h.accepts(channel_id, request_id, &messages, has_more))
+        else {
+            self.fail(channel_id, request_id);
+            return;
+        };
+        // A long absence can put the first unread row outside the latest page.
+        if position == HistoryPosition::Latest
+            && has_more
+            && matches!(
+                self.restoring.get_untracked(),
+                Some(Restore::Open(SavedPosition::Bottom))
+            )
+            && let Some(marker) = self.saved_read_marker.get_untracked()
+            && let Some(id) = marker.id
+            && messages.last().is_some_and(|first| marker.precedes(first))
+            && !messages.iter().any(|m| m.id == id)
+        {
+            self.request(HistoryPosition::Around(id));
+            return;
+        }
+        if let HistoryPosition::Around(anchor) = position
+            && (!messages.iter().any(|m| m.id == anchor)
+                || self.history.with_untracked(|h| {
+                    self.channels
+                        .messages
+                        .with_untracked(|rows| h.removed(rows, anchor))
+                }))
+        {
+            if matches!(self.restoring.get_untracked(), Some(Restore::Reply(_))) {
+                self.history.update(History::cancel);
+                self.restoring.set(None);
+                crate::components::ui::context_menu::clipboard::show_toast(
+                    &self.modal,
+                    true,
+                    "Исходное сообщение недоступно".into(),
+                );
+            } else {
+                // The saved row was deleted. Fall back once, retaining its timestamp.
+                self.saved_read_marker.update(|saved| {
+                    if let Some(marker) = saved {
+                        marker.id = None;
+                    }
+                });
+                self.restoring
+                    .set(Some(Restore::Open(SavedPosition::Bottom)));
+                self.request(HistoryPosition::Latest);
+            }
+            return;
+        }
+        let initial = matches!(
+            position,
+            HistoryPosition::Latest | HistoryPosition::Around(_)
+        );
+        let restoring = !self.ready();
+        let anchor = if restoring {
+            None
+        } else {
+            self.visible_anchor()
+        };
+        if !messages.is_empty() {
+            self.channels.is_direct_exists.set(Some(true));
+        }
+        let bounds = PageRange::from_page(&messages);
+        self.update(|h, list| h.apply(list, position, messages, has_more, has_newer));
+        if is_tauri() {
+            self.channels.messages.with_untracked(|list| {
+                if let Some(range) = bounds {
+                    let page = range.rows(list);
+                    if !page.is_empty() {
+                        CacheService::sync_cached_messages(channel_id, page.to_vec());
+                    }
+                } else if initial && last_confirmed(list).is_none() {
+                    CacheService::clear_cached_messages(channel_id);
+                }
+            });
+        }
+        if restoring {
+            self.initial_scroll(channel_id, false);
+        } else if let Some(anchor) = anchor {
+            self.restore(channel_id, anchor);
+        }
+        queue_microtask(move || {
+            if self.active(channel_id)
+                && self.ready()
+                && let Some(el) = self.element()
+                && el.client_height() > 0
+                && el.scroll_height() <= el.client_height() + 1
+            {
+                self.load_near_edge(true, true);
+            }
+        });
+    }
+
+    fn fail(self, channel_id: ChannelId, request_id: Uuid) {
+        if self.active(channel_id)
+            && self
+                .history
+                .with_untracked(|h| h.pending(channel_id, request_id).is_some())
+        {
+            self.history.update(|h| h.fail(channel_id, request_id));
+        }
+    }
+
+    fn visible_anchor(self) -> Option<ChannelScrollAnchor> {
+        let el = self.element()?;
+        let (id, offset) = find_top_visible_message(&el);
+        id.map(|message_id| ChannelScrollAnchor::Message { message_id, offset })
+    }
+
+    fn restore(self, channel: ChannelId, anchor: ChannelScrollAnchor) {
+        self.resize_anchor.set_silent(Some(anchor));
+        queue_microtask(move || {
+            if self.active(channel)
+                && self.ready()
+                && let Some(el) = self.element()
+            {
+                apply_channel_scroll_anchor(&el, &anchor);
+            }
+        });
+    }
+
+    fn at_tail(self) -> bool {
+        self.ready()
+            && !self.history.with_untracked(|h| h.newer)
+            && self
+                .element()
+                .is_some_and(|el| el.scroll_height() - el.client_height() - el.scroll_top() <= 100)
     }
 }
 
-pub(super) fn setup_channel_switch_effect(
-    channel_context: ChannelContext,
-    container: NodeRef,
-    state: ChannelFeedState,
-) {
+pub(super) fn setup_channel_switch_effect(state: ChannelFeedState) {
+    let channel = create_selector(move || {
+        state.channels.current.with(|c| {
+            c.as_ref().map(|ch| {
+                (
+                    ch.id,
+                    ch.r#type == ChannelType::DIRECT || ch.name.starts_with('@'),
+                )
+            })
+        })
+    });
     create_effect(move || {
-        let cur = channel_context.current.get_clone();
-
-        if let Some(prev_id) = state.prev_channel_id.get_untracked()
-            && cur.as_ref().map(|c| c.id) != Some(prev_id)
-        {
-            spawn_local_scoped(async move {
-                let _ = WsService::left_channel(prev_id).await;
-            });
-
-            if let Some(node) = container.try_get() {
-                let el: HtmlElement = node.unchecked_into();
-                persist_channel_scroll_position(prev_id, channel_context, &el);
-            }
-        }
-        state.prev_channel_id.set(cur.as_ref().map(|c| c.id));
-
-        channel_context.messages.set(vec![]);
-        state.initial_scroll_performed.set(false);
+        let Some((channel_id, direct)) = channel.get() else {
+            return;
+        };
+        state.position_timer.set_silent(None);
+        state.resize_anchor.set_silent(None);
+        state.history.set(History::default());
         state.unread_marker_id.set(None);
-        state.active_target_anchor.set(None);
-        state.is_loading_history.set(false);
-        state.has_more_before.set(true);
-        state.is_loading_after.set(false);
-        state.has_more_after.set(false);
-
-        let saved = cur.as_ref().and_then(|ch| get_channel_last_read(ch.id));
-        state.saved_read_marker.set(saved);
-
-        if let Some(ch) = cur {
-            let ch_id = ch.id;
-            let is_dm = ch.r#type == gilvave_core::dto::servers::channels::ChannelType::DIRECT
-                || ch.name.starts_with('@');
-
-            if is_dm {
-                channel_context.is_direct_exists.set(None);
-                state.pending_before_channel.set(Some(ch_id));
-                spawn_local_scoped(async move {
-                    let _ = WsService::join_channel(ch_id).await;
-                    let _ = WsService::check_direct_channel(ch_id).await;
-                    let _ =
-                        WsService::channel_history_before(ch_id, time::OffsetDateTime::now_utc())
-                            .await;
-                });
-            } else {
-                channel_context.is_direct_exists.set(Some(true));
-                state.pending_before_channel.set(Some(ch_id));
-                spawn_local_scoped(async move {
-                    let _ = WsService::join_channel(ch_id).await;
-                    let _ =
-                        WsService::channel_history_before(ch_id, time::OffsetDateTime::now_utc())
-                            .await;
-                });
-            }
-
+        state
+            .saved_read_marker
+            .set(get_channel_last_read(channel_id));
+        state.channels.messages.set(Vec::new());
+        state
+            .channels
+            .is_direct_exists
+            .set((!direct).then_some(true));
+        let position = state.open(channel_id);
+        if is_tauri() {
             spawn_local_scoped(async move {
-                let cached = CacheService::get_cached_messages(ch_id, 100, None).await;
-                if channel_context
-                    .current
-                    .with_untracked(|c| c.as_ref().map(|ch| ch.id))
-                    != Some(ch_id)
+                let cached = CacheService::get_cached_messages(channel_id, 80, position).await;
+                if cached.is_empty()
+                    || !state.active(channel_id)
+                    || state.ready()
+                    || !state
+                        .history
+                        .with_untracked(|h| h.accepts_cache(position, &cached))
                 {
                     return;
                 }
-                if !cached.is_empty() {
-                    channel_context.is_direct_exists.set(Some(true));
-                    channel_context.messages.update(|list| {
-                        if list.is_empty() {
-                            *list = cached.clone();
-                        } else {
-                            for msg in &cached {
-                                if !list.iter().any(|m| m.id == msg.id) {
-                                    list.push(msg.clone());
-                                }
-                            }
-                            list.sort_by_key(|m| m.created_at);
-                        }
-                    });
-
-                    if !state.initial_scroll_performed.get() {
-                        let (target_anchor, marker_id) =
-                            determine_channel_target_scroll(ch_id, saved, &cached);
-
-                        if saved.is_none() {
-                            if let Some(last_msg) = cached.last() {
-                                save_channel_last_read(
-                                    ch_id,
-                                    last_msg.id,
-                                    last_msg.created_at.unix_timestamp(),
-                                );
-                            }
-                            save_channel_scroll_state(ch_id, true, None, 0);
-                            state.saved_read_marker.set(
-                                cached
-                                    .last()
-                                    .map(|m| (Some(m.id), Some(m.created_at.unix_timestamp()))),
-                            );
-                        }
-
-                        state.unread_marker_id.set(marker_id);
-                        state.active_target_anchor.set(Some(target_anchor.clone()));
-
-                        if let Some(node) = container.try_get() {
-                            let el: HtmlElement = node.unchecked_into();
-                            execute_initial_scroll_restoration(el, target_anchor);
-                            state.initial_scroll_performed.set(true);
-                        }
-                    }
-                }
+                state.update(|h, list| h.show_cache(list, cached));
+                state.initial_scroll(channel_id, true);
             });
         }
+        on_cleanup(move || {
+            if state.restoring.is_alive()
+                && let Some(el) = state.element()
+            {
+                state.persist(channel_id, &el);
+            }
+            spawn_local(async move {
+                let _ = WsService::left_channel(channel_id).await;
+            });
+        });
     });
 }
 
-pub(super) fn setup_gateway_messages_effect(
-    channel_context: ChannelContext,
-    user_profile: UserProfileContext,
-    modal_context: UiModalContext,
-    container: NodeRef,
-    state: ChannelFeedState,
-) {
+pub(super) fn setup_gateway_messages_effect(state: ChannelFeedState) {
+    let modal = state.modal;
+    let mut events = subscribe_chat_events();
+    let channels = state.channels;
     spawn_local_scoped(async move {
-        web_sys::console::log_1(&"[MESSAGES_AREA] subscribing to gateway events...".into());
-        let mut events = subscribe_gateway_events();
         while let Some(event) = events.next().await {
+            let Some(current) = state.current() else {
+                continue;
+            };
             match event {
-                GatewayEvent::DirectChannelStatus { channel_id, exists } => {
-                    let cur_channel_id =
-                        channel_context.current.with(|c| c.as_ref().map(|ch| ch.id));
-                    if cur_channel_id == Some(channel_id) {
-                        if exists {
-                            channel_context.is_direct_exists.set(Some(true));
-                        } else {
-                            let has_messages = channel_context.messages.with(|m| !m.is_empty());
-                            channel_context.is_direct_exists.set(Some(has_messages));
-                        }
-                    }
-                }
-                GatewayEvent::MessageNew(msg) => {
-                    web_sys::console::log_1(
-                        &format!("[MESSAGES_AREA] received MessageNew: {:?}", msg).into(),
-                    );
-                    let cur_channel_id =
-                        channel_context.current.with(|c| c.as_ref().map(|ch| ch.id));
-                    if cur_channel_id != Some(msg.channel_id) {
-                        continue;
-                    }
-                    channel_context.is_direct_exists.set(Some(true));
-
-                    let Some(node) = container.try_get() else {
-                        continue;
-                    };
-                    let el = node.unchecked_into::<HtmlElement>();
-                    let old_scroll_top = el.scroll_top();
-                    let old_scroll_height = el.scroll_height();
-                    let old_client_height = el.client_height();
-
-                    const SCROLL_THRESHOLD: i32 = 120;
-                    let was_bottom = old_scroll_height <= old_client_height + 20
-                        || (old_scroll_height - old_client_height - old_scroll_top).abs()
-                            <= SCROLL_THRESHOLD;
-                    let is_own = user_profile
-                        .username
-                        .with(|u| !u.is_empty() && u == &msg.author_name)
-                        || (msg.author_id.is_some() && msg.author_id == user_profile.user_id.get());
-
-                    const MAX_LOADED_MESSAGES: usize = 300;
-                    let msg_id = msg.id;
-                    let msg_ch_id = msg.channel_id;
-                    let msg_ts = msg.created_at.unix_timestamp();
-                    let msg_to_cache = msg.clone();
-                    spawn_local_scoped(async move {
-                        CacheService::save_cached_message(msg_to_cache).await;
-                    });
-
-                    channel_context.messages.update(|list| {
-                        if list.iter().any(|m| m.id == msg_id) {
-                            return;
-                        }
-
-                        if is_own {
-                            if let Some(idx) = list.iter().position(|m| m.is_pending) {
-                                list.remove(idx);
-                            }
-                        } else {
-                            list.retain(|m| !m.is_pending);
-                        }
-                        list.push(msg);
-                        if list.len() > MAX_LOADED_MESSAGES {
-                            list.remove(0);
-                        }
-                        list.sort_by_key(|m| m.created_at);
-                    });
-
-                    queue_microtask(move || {
-                        if is_own || was_bottom {
-                            el.set_scroll_top((el.scroll_height() - el.client_height()).max(0));
-                            if let Some(window) = web_sys::window() {
-                                let el_clone = el.clone();
-                                let cb = wasm_bindgen::closure::Closure::once_into_js(move || {
-                                    el_clone.set_scroll_top(
-                                        (el_clone.scroll_height() - el_clone.client_height())
-                                            .max(0),
-                                    );
-                                });
-                                let _ = window.request_animation_frame(cb.unchecked_ref());
-                            }
-                            save_channel_last_read(msg_ch_id, msg_id, msg_ts);
-                            save_channel_scroll_state(msg_ch_id, true, None, 0);
-                        } else if state.unread_marker_id.get().is_none() {
-                            state.unread_marker_id.set(Some(msg_id));
-                        }
-                    });
-                }
-                GatewayEvent::ChannelHistoryBefore(messages) => {
-                    web_sys::console::log_1(
-                        &format!(
-                            "[MESSAGES_AREA] received ChannelHistoryBefore with {} items",
-                            messages.len()
-                        )
-                        .into(),
-                    );
-                    let cur_ch_id = channel_context.current.with(|c| c.as_ref().map(|ch| ch.id));
-                    let target_ch_id = messages
-                        .first()
-                        .map(|m| m.channel_id)
-                        .or_else(|| state.pending_before_channel.get_untracked());
-                    if target_ch_id.is_some()
-                        && target_ch_id == state.pending_before_channel.get_untracked()
+                ChatEvent::Connected => {
+                    if state.ready()
+                        && let Some(el) = state.element()
                     {
-                        state.pending_before_channel.set(None);
+                        state.persist(current, &el);
                     }
-                    state.is_loading_history.set(false);
-                    if messages.is_empty() {
-                        if let Some(target_id) = target_ch_id
-                            && cur_ch_id == Some(target_id)
-                        {
-                            state.has_more_before.set(false);
-                            let was_empty = channel_context.messages.with(|m| m.is_empty());
-                            if !was_empty && !state.initial_scroll_performed.get() {
-                                channel_context.messages.set(vec![]);
-                                spawn_local_scoped(async move {
-                                    CacheService::clear_cached_messages(target_id).await;
-                                });
-                            }
-                        }
-                        continue;
-                    }
-                    let Some(target_id) = target_ch_id else {
-                        continue;
-                    };
-                    let msgs_clone = messages.clone();
-                    spawn_local_scoped(async move {
-                        CacheService::sync_cached_messages(target_id, msgs_clone).await;
-                    });
-                    if cur_ch_id != Some(target_id) {
-                        continue;
-                    }
-                    let Some(node) = container.try_get() else {
-                        continue;
-                    };
-                    let el = node.unchecked_into::<HtmlElement>();
-                    let old_scroll_top = el.scroll_top();
-                    let old_scroll_height = el.scroll_height();
-                    let was_empty = channel_context.messages.with(|m| m.is_empty());
-                    let has_initial_scroll = state.initial_scroll_performed.get();
-                    let (anchor_id, anchor_offset) = if has_initial_scroll {
-                        find_top_visible_message(&el)
-                    } else {
-                        (None, 0)
-                    };
-
-                    const MAX_LOADED_MESSAGES: usize = 1000;
-                    channel_context.messages.update(|list| {
-                        if !messages.is_empty() {
-                            if (was_empty || !has_initial_scroll)
-                                && let (Some(min_time), Some(max_time)) = (
-                                    messages.iter().map(|m| m.created_at).min(),
-                                    messages.iter().map(|m| m.created_at).max(),
-                                )
-                            {
-                                let server_set: std::collections::HashSet<_> =
-                                    messages.iter().map(|m| m.id).collect();
-
-                                // Reconcile deletions only within the server's returned window on initial load
-                                list.retain(|m| {
-                                    if m.is_pending {
-                                        return true;
-                                    }
-                                    if m.created_at >= min_time && m.created_at <= max_time {
-                                        server_set.contains(&m.id)
-                                    } else {
-                                        true
-                                    }
-                                });
-                            }
-
-                            for msg in messages {
-                                if let Some(existing) = list.iter_mut().find(|m| m.id == msg.id) {
-                                    existing.content = msg.content;
-                                    existing.edited = msg.edited;
-                                    existing.forwarded_from = msg.forwarded_from;
-                                    existing.reply_to_id = msg.reply_to_id;
-                                } else {
-                                    list.push(msg);
-                                }
-                            }
-                        }
-
-                        list.sort_by_key(|m| m.created_at);
-                        if list.len() > MAX_LOADED_MESSAGES {
-                            let excess = list.len() - MAX_LOADED_MESSAGES;
-                            list.drain(0..excess);
-                        }
-                    });
-
-                    let all_msgs = channel_context.messages.get_clone();
-                    let current_ch_id = target_id;
-
-                    if was_empty || !has_initial_scroll {
-                        let (target_anchor, marker_id) = determine_channel_target_scroll(
-                            current_ch_id,
-                            state.saved_read_marker.get(),
-                            &all_msgs,
-                        );
-
-                        if state.saved_read_marker.get().is_none()
-                            && let Some(last_msg) = all_msgs.last()
-                        {
-                            save_channel_last_read(
-                                current_ch_id,
-                                last_msg.id,
-                                last_msg.created_at.unix_timestamp(),
-                            );
-                            save_channel_scroll_state(current_ch_id, true, None, 0);
-                            state.saved_read_marker.set(Some((
-                                Some(last_msg.id),
-                                Some(last_msg.created_at.unix_timestamp()),
-                            )));
-                        }
-
-                        state.unread_marker_id.set(marker_id);
-                        state.active_target_anchor.set(Some(target_anchor.clone()));
-                        execute_initial_scroll_restoration(el.clone(), target_anchor);
-                        state.initial_scroll_performed.set(true);
-                    } else {
-                        let el_clone = el.clone();
-                        queue_microtask(move || {
-                            let delta = el_clone.scroll_height() - old_scroll_height;
-                            if delta > 0 {
-                                el_clone.set_scroll_top(old_scroll_top + delta);
-                            }
-                            if let Some(a_id) = anchor_id {
-                                apply_channel_scroll_anchor(
-                                    &el_clone,
-                                    &ChannelScrollAnchor::Message {
-                                        message_id: a_id,
-                                        offset: anchor_offset,
-                                    },
-                                );
-                            }
-                            #[cfg(target_arch = "wasm32")]
-                            if let Some(window) = web_sys::window() {
-                                let c = el_clone.clone();
-                                let a_id_opt = anchor_id;
-                                let cb = wasm_bindgen::closure::Closure::once_into_js(move || {
-                                    let d2 = c.scroll_height() - old_scroll_height;
-                                    if d2 > 0 {
-                                        c.set_scroll_top(old_scroll_top + d2);
-                                    }
-                                    if let Some(a_id) = a_id_opt {
-                                        apply_channel_scroll_anchor(
-                                            &c,
-                                            &ChannelScrollAnchor::Message {
-                                                message_id: a_id,
-                                                offset: anchor_offset,
-                                            },
-                                        );
-                                    }
-                                });
-                                let _ = window.request_animation_frame(cb.unchecked_ref());
-                            }
-                        });
-                    }
+                    state.saved_read_marker.set(get_channel_last_read(current));
+                    state.open(current);
                 }
-                GatewayEvent::ChannelHistoryAfter(messages) => {
-                    web_sys::console::log_1(
-                        &format!(
-                            "[MESSAGES_AREA] received ChannelHistoryAfter with {} items",
-                            messages.len()
+                ChatEvent::Disconnected => {
+                    let follow = state.at_tail();
+                    channels.messages.update(|list| {
+                        for row in list
+                            .iter_mut()
+                            .rev()
+                            .take_while(|m| !m.delivery.is_confirmed())
+                        {
+                            if row.delivery == Delivery::AwaitingAck {
+                                row.delivery = Delivery::Unconfirmed;
+                            }
+                        }
+                    });
+                    if follow {
+                        state.restore(current, ChannelScrollAnchor::Bottom);
+                    }
+                    state.history.update(|h| {
+                        if let Load::Loading(r) = h.load {
+                            h.fail(r.channel_id, r.id);
+                        }
+                    });
+                }
+                ChatEvent::DirectChannelStatus { channel_id, exists } if current == channel_id => {
+                    channels.is_direct_exists.set(Some(exists));
+                }
+                ChatEvent::HistoryPage {
+                    channel_id,
+                    request_id,
+                    messages,
+                    has_more,
+                    has_newer,
+                } => {
+                    state.page(channel_id, request_id, messages, has_more, has_newer);
+                }
+                ChatEvent::HistoryFailed {
+                    channel_id,
+                    request_id,
+                } => state.fail(channel_id, request_id),
+                ChatEvent::MessageAccepted {
+                    channel_id,
+                    client_id,
+                    message_id,
+                    created_at,
+                } if current == channel_id => {
+                    let newer = state.history.with_untracked(|h| h.newer);
+                    let mut matched = false;
+                    state.update(|h, list| {
+                        matched = h.acknowledge(list, client_id, message_id, created_at)
+                    });
+                    if !matched {
+                        continue;
+                    }
+                    channels.is_direct_exists.set(Some(true));
+                    if newer
+                        || matches!(
+                            state.restoring.get_untracked(),
+                            Some(Restore::Open(SavedPosition::Message { .. }) | Restore::Reply(_))
                         )
-                        .into(),
-                    );
-                    let cur_ch_id = channel_context.current.with(|c| c.as_ref().map(|ch| ch.id));
-                    let target_ch_id = messages
-                        .first()
-                        .map(|m| m.channel_id)
-                        .or_else(|| state.pending_after_channel.get_untracked());
-                    if target_ch_id.is_some()
-                        && target_ch_id == state.pending_after_channel.get_untracked()
                     {
-                        state.pending_after_channel.set(None);
+                        state.jump_to_latest();
+                    } else {
+                        state.restore(current, ChannelScrollAnchor::Bottom);
+                        state.mark_tail_read(current);
                     }
-                    state.is_loading_after.set(false);
-                    if messages.is_empty() {
-                        if target_ch_id.is_some() && target_ch_id == cur_ch_id {
-                            state.has_more_after.set(false);
+                }
+                ChatEvent::MessageRejected {
+                    channel_id,
+                    client_id,
+                } if current == channel_id => {
+                    let follow = state.at_tail();
+                    channels.messages.update(|list| {
+                        if let Some(m) = list
+                            .iter_mut()
+                            .find(|m| m.id == client_id && m.delivery.accepts_result())
+                        {
+                            m.delivery = Delivery::Rejected;
                         }
+                    });
+                    if follow {
+                        state.restore(current, ChannelScrollAnchor::Bottom);
+                    }
+                }
+                ChatEvent::MessageNew(msg) if current == msg.channel_id => {
+                    channels.is_direct_exists.set(Some(true));
+                    if channels
+                        .messages
+                        .with_untracked(|list| list.iter().any(|m| m.id == msg.id))
+                    {
                         continue;
                     }
-                    let Some(target_id) = target_ch_id else {
-                        continue;
+                    let follow = state.at_tail();
+                    let id = msg.id;
+                    state.update(|h, list| h.insert_live(list, msg, follow));
+                    if follow {
+                        state.restore(current, ChannelScrollAnchor::Bottom);
+                        state.mark_tail_read(current);
+                    } else if state.unread_marker_id.get_untracked().is_none() {
+                        state.unread_marker_id.set(Some(id));
+                    }
+                }
+                ChatEvent::MessageUpdate(updated) if current == updated.channel_id => {
+                    let anchor = if state.at_tail() {
+                        Some(ChannelScrollAnchor::Bottom)
+                    } else {
+                        state.visible_anchor()
                     };
-                    let msgs_clone = messages.clone();
-                    spawn_local_scoped(async move {
-                        CacheService::sync_cached_messages(target_id, msgs_clone).await;
-                    });
-                    if cur_ch_id != Some(target_id) {
-                        continue;
+                    state.update(|h, list| h.edit(list, updated));
+                    if let Some(anchor) = anchor {
+                        state.restore(current, anchor);
                     }
-
-                    const MAX_LOADED_MESSAGES: usize = 1000;
-                    channel_context.messages.update(|list| {
-                        for msg in messages {
-                            if let Some(existing) = list.iter_mut().find(|m| m.id == msg.id) {
-                                existing.content = msg.content;
-                                existing.edited = msg.edited;
-                                existing.forwarded_from = msg.forwarded_from;
-                                existing.reply_to_id = msg.reply_to_id;
-                            } else {
-                                list.push(msg);
-                            }
-                        }
-
-                        list.sort_by_key(|m| m.created_at);
-                        if list.len() > MAX_LOADED_MESSAGES {
-                            let excess = list.len() - MAX_LOADED_MESSAGES;
-                            list.drain(0..excess);
-                        }
-                    });
                 }
-                GatewayEvent::MessageUpdate(updated) => {
-                    web_sys::console::log_1(
-                        &format!("[MESSAGES_AREA] received MessageUpdate: {:?}", updated).into(),
-                    );
-                    let cur_channel_id =
-                        channel_context.current.with(|c| c.as_ref().map(|ch| ch.id));
-                    if cur_channel_id != Some(updated.channel_id) {
-                        continue;
-                    }
-
-                    let upd_id = updated.id;
-                    let upd_content = updated.content.clone();
-                    let upd_edited = updated.edited;
-                    spawn_local_scoped(async move {
-                        CacheService::update_cached_message(upd_id, upd_content, upd_edited).await;
-                    });
-
-                    channel_context.messages.update(|list| {
-                        if let Some(target) = list.iter_mut().find(|m| m.id == updated.id) {
-                            target.content = updated.content;
-                            target.edited = true;
-                        }
-                    });
-                }
-                GatewayEvent::MessageDelete {
+                ChatEvent::MessageDelete {
                     channel_id,
                     message_id,
-                } => {
-                    web_sys::console::log_1(
-                        &format!("[MESSAGES_AREA] received MessageDelete: message_id={message_id}")
-                            .into(),
-                    );
-                    let cur_channel_id =
-                        channel_context.current.with(|c| c.as_ref().map(|ch| ch.id));
-                    if cur_channel_id != Some(channel_id) {
-                        continue;
-                    }
-
-                    let del_id = message_id;
-                    spawn_local_scoped(async move {
-                        CacheService::delete_cached_message(del_id).await;
-                    });
-
-                    let el_opt = container
-                        .try_get()
-                        .map(|n| n.unchecked_into::<HtmlElement>());
-                    let (was_bottom, anchor_opt) = if let Some(ref el) = el_opt {
-                        let sh = el.scroll_height();
-                        let ch = el.client_height();
-                        let st = el.scroll_top();
-                        const SCROLL_THRESHOLD: i32 = 120;
-                        let bottom = sh <= ch + 20 || (sh - ch - st).abs() <= SCROLL_THRESHOLD;
-                        let anchor = if !bottom {
-                            find_top_visible_message(el)
-                        } else {
-                            (None, 0)
-                        };
-                        (bottom, anchor)
+                } if current == channel_id => {
+                    let anchor = if state.at_tail() {
+                        Some(ChannelScrollAnchor::Bottom)
                     } else {
-                        (true, (None, 0))
+                        state.visible_anchor()
                     };
-
-                    channel_context.messages.update(|list| {
-                        list.retain(|m| m.id != message_id);
-                    });
-                    if modal_context
+                    state.update(|h, list| h.delete(list, message_id));
+                    if modal
                         .replying_to
-                        .with(|r| r.as_ref().map(|m| m.id) == Some(message_id))
+                        .with_untracked(|r| r.as_ref().is_some_and(|m| m.id == message_id))
                     {
-                        modal_context.replying_to.set(None);
+                        modal.replying_to.set(None);
                     }
-                    if modal_context
+                    if modal
                         .editing_message
-                        .with(|e| e.as_ref().map(|m| m.id) == Some(message_id))
+                        .with_untracked(|e| e.as_ref().is_some_and(|m| m.id == message_id))
                     {
-                        modal_context.editing_message.set(None);
-                        modal_context.draft_message.set(String::new());
+                        modal.editing_message.set(None);
+                        modal.draft_message.set(String::new());
                     }
-
-                    if let Some(el) = el_opt {
-                        queue_microtask(move || {
-                            if was_bottom {
-                                el.set_scroll_top((el.scroll_height() - el.client_height()).max(0));
-                                if let Some(window) = web_sys::window() {
-                                    let el_clone = el.clone();
-                                    let cb =
-                                        wasm_bindgen::closure::Closure::once_into_js(move || {
-                                            el_clone.set_scroll_top(
-                                                (el_clone.scroll_height()
-                                                    - el_clone.client_height())
-                                                .max(0),
-                                            );
-                                        });
-                                    let _ = window.request_animation_frame(cb.unchecked_ref());
-                                }
-                            } else if let (Some(anchor_id), offset) = anchor_opt {
-                                apply_channel_scroll_anchor(
-                                    &el,
-                                    &ChannelScrollAnchor::Message {
-                                        message_id: anchor_id,
-                                        offset,
-                                    },
-                                );
-                            }
-                        });
+                    if let Some(anchor) = anchor {
+                        state.restore(current, anchor);
                     }
                 }
-                GatewayEvent::ChannelMessagesCleared { channel_id } => {
-                    web_sys::console::log_1(
-                        &format!("[MESSAGES_AREA] received ChannelMessagesCleared: channel_id={channel_id}")
-                            .into(),
-                    );
-                    let cur_channel_id =
-                        channel_context.current.with(|c| c.as_ref().map(|ch| ch.id));
-                    if cur_channel_id == Some(channel_id) {
-                        channel_context.messages.set(vec![]);
-                        modal_context.replying_to.set(None);
-                        modal_context.editing_message.set(None);
-                    }
-                    spawn_local_scoped(async move {
-                        CacheService::clear_cached_messages(channel_id).await;
-                    });
+                ChatEvent::ChannelMessagesCleared { channel_id } if current == channel_id => {
+                    state.history.set(History::default());
+                    state.restoring.set(None);
+                    state.unread_marker_id.set(None);
+                    state.saved_read_marker.set(None);
+                    state
+                        .resize_anchor
+                        .set_silent(Some(ChannelScrollAnchor::Bottom));
+                    save_channel_scroll_state(current, SavedPosition::Bottom);
+                    channels
+                        .messages
+                        .update(|list| list.retain(|m| !m.delivery.is_confirmed()));
+                    modal.replying_to.set(None);
+                    modal.editing_message.set(None);
                 }
                 _ => {}
             }

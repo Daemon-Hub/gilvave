@@ -153,8 +153,9 @@ impl VoiceManager {
                         .await
                         .is_ok()
                         {
-                            if let Some(old_stream) =
-                                cam_stream_cell.borrow_mut().replace(new_stream.clone())
+                            if let Some(old_stream) = cam_stream_cell
+                                .borrow_mut()
+                                .replace(Clone::clone(&new_stream))
                             {
                                 Self::stop_media_stream_tracks(&old_stream);
                             }

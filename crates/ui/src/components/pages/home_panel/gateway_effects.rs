@@ -36,6 +36,10 @@ pub(super) fn setup_preference_effects(ui_modal_context: UiModalContext) {
     });
 
     create_effect(move || {
+        crate::components::common::save_wrap_markdown(ui_modal_context.wrap_markdown.get());
+    });
+
+    create_effect(move || {
         let show_quick = ui_modal_context.is_show_quick_actions.get();
         save_show_quick_actions(show_quick);
     });
@@ -128,6 +132,9 @@ pub(super) fn setup_home_session_and_gateway(
             }
             if let Ok(Some(avatar)) = storage.get_item("gilvave_cached_avatar") {
                 user_profile.avatar.set(avatar);
+            }
+            if let Ok(Some(banner)) = storage.get_item("gilvave_cached_banner") {
+                user_profile.banner.set(banner);
             }
             if let Ok(Some(bio)) = storage.get_item("gilvave_cached_bio") {
                 user_profile.bio.set(bio);

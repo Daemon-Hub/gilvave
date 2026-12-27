@@ -124,34 +124,19 @@ pub fn resolve_canonical_media_url(url: &str) -> String {
     gilvave_core::files::canonicalize_media_url(url, gilvave_core::settings::BASE_HTTP_URL)
 }
 
-/// Парсинг FileId из URL или ссылки
+/// Принимает ссылку из разметки сообщения или путь к загруженному файлу.
+#[must_use]
 pub fn parse_file_id_from_url(url: &str) -> Option<gilvave_core::ids::FileId> {
-    if let Some(id_str) = url.strip_prefix("file:") {
-        let clean = id_str.trim();
-        let uuid_part = if clean.len() >= 36 {
-            &clean[..36]
-        } else {
-            clean
-        };
-        return uuid_part.parse::<gilvave_core::ids::FileId>().ok();
+    if let Some(value) = url
+        .strip_prefix("file:")
+        .or_else(|| url.strip_prefix("file_id:"))
+    {
+        let value = value.trim();
+        return value.get(..36).unwrap_or(value).parse().ok();
     }
-    if let Some(id_str) = url.strip_prefix("file_id:") {
-        let clean = id_str.trim();
-        let uuid_part = if clean.len() >= 36 {
-            &clean[..36]
-        } else {
-            clean
-        };
-        return uuid_part.parse::<gilvave_core::ids::FileId>().ok();
-    }
-    if let Some(pos) = url.rfind("/files/") {
-        let part = &url[pos + 7..];
-        let stem = part.split(['/', '?', '#', '.']).next().unwrap_or(part);
-        if stem.len() >= 36 {
-            return stem[..36].parse::<gilvave_core::ids::FileId>().ok();
-        }
-    }
-    None
+    let (_, path) = url.rsplit_once("/files/")?;
+    let stem = path.split(['/', '?', '#', '.']).next()?;
+    stem.get(..36)?.parse().ok()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -178,136 +163,119 @@ pub struct ActiveFullscreenVideo {
     pub initial_time: f64,
 }
 
-/// Извлечение вложений и чистого текста из сообщения для нативного отображения
+/// Extract media only from actual Markdown links, never from code examples.
 pub fn extract_message_media_and_text(content: &str) -> (String, Vec<ParsedAttachment>) {
-    let mut attachments = Vec::new();
-    let mut clean_text = String::with_capacity(content.len());
-    let mut remaining = content;
-
-    while !remaining.is_empty() {
-        // 1. Изображение или видео: ![alt](url)
-        if remaining.starts_with("![")
-            && let Some(close_bracket) = remaining.find("](")
-        {
-            let alt = &remaining[2..close_bracket];
-            let after = &remaining[close_bracket + 2..];
-            if let Some(close_paren) = after.find(')') {
-                let url = &after[..close_paren];
-                if is_video_source(url, alt) {
-                    attachments.push(ParsedAttachment::Video {
-                        name: alt.to_string(),
-                        url: url.to_string(),
-                    });
-                } else {
-                    attachments.push(ParsedAttachment::Image {
-                        name: alt.to_string(),
-                        url: url.to_string(),
-                    });
-                }
-                remaining = &after[close_paren + 1..];
-                continue;
-            }
-        }
-
-        // 2. Файловая ссылка: [name](file:id) или [name](http.../files/id)
-        if remaining.starts_with('[')
-            && let Some(close_bracket) = remaining.find("](")
-        {
-            let name = &remaining[1..close_bracket];
-            let after = &remaining[close_bracket + 2..];
-            if let Some(close_paren) = after.find(')') {
-                let link = &after[..close_paren];
-                if link.starts_with("file:")
-                    || link.starts_with("file_id:")
-                    || link.contains("/files/")
-                    || link.starts_with("blob:")
-                {
-                    let file_id = parse_file_id_from_url(link);
-                    let download_url = resolve_canonical_media_url(link);
-                    attachments.push(ParsedAttachment::File {
-                        name: name.to_string(),
-                        file_id,
-                        url: download_url,
-                    });
-                    remaining = &after[close_paren + 1..];
-                    continue;
-                }
-            }
-        }
-
-        let next_char = match remaining.chars().next() {
-            Some(c) => c,
-            None => break,
-        };
-        clean_text.push(next_char);
-        remaining = &remaining[next_char.len_utf8()..];
+    use pulldown_cmark::{Event, LinkType, Parser, Tag};
+    if !content.contains("](") {
+        return (content.to_owned(), Vec::new());
     }
-
-    (clean_text.trim().to_string(), attachments)
+    let mut attachments = Vec::new();
+    let mut clean = String::with_capacity(content.len());
+    let mut copied = 0;
+    for (event, range) in Parser::new(content).into_offset_iter() {
+        if range.start < copied {
+            continue;
+        }
+        let (image, url) = match event {
+            Event::Start(Tag::Image {
+                link_type: LinkType::Inline,
+                dest_url,
+                ..
+            }) => (true, dest_url),
+            Event::Start(Tag::Link {
+                link_type: LinkType::Inline,
+                dest_url,
+                ..
+            }) if dest_url.starts_with("file:")
+                || dest_url.starts_with("file_id:")
+                || dest_url.starts_with("blob:")
+                || dest_url.contains("/files/") =>
+            {
+                (false, dest_url)
+            }
+            _ => continue,
+        };
+        let Some((label, _)) = content[range.clone()].split_once("](") else {
+            continue;
+        };
+        let Some(name) = label.strip_prefix(if image { "![" } else { "[" }) else {
+            continue;
+        };
+        let name = name.to_owned();
+        let url = url.into_string();
+        let attachment = if !image {
+            ParsedAttachment::File {
+                name,
+                file_id: parse_file_id_from_url(&url),
+                url: resolve_canonical_media_url(&url),
+            }
+        } else if is_video_source(&url, &name) {
+            ParsedAttachment::Video { name, url }
+        } else {
+            ParsedAttachment::Image { name, url }
+        };
+        attachments.push(attachment);
+        clean.push_str(&content[copied..range.start]);
+        copied = range.end;
+    }
+    clean.push_str(&content[copied..]);
+    clean.truncate(clean.trim_end_matches(['\n', '\r']).len());
+    (clean, attachments)
 }
 
-/// Извлечение вложений из текста Markdown при редактировании сообщения
+/// Use the same Markdown boundaries in the editor and the feed.
 pub fn extract_attachments_from_markdown(content: &str) -> (String, Vec<PendingAttachment>) {
-    let mut attachments = Vec::new();
-    let mut clean_text = String::with_capacity(content.len());
-    let mut remaining = content;
-
-    while !remaining.is_empty() {
-        // 1. Изображение или видео: ![alt](url)
-        if remaining.starts_with("![")
-            && let Some(close_bracket) = remaining.find("](")
-        {
-            let alt = &remaining[2..close_bracket];
-            let after = &remaining[close_bracket + 2..];
-            if let Some(close_paren) = after.find(')') {
-                let url = &after[..close_paren];
-                let is_vid = is_video_source(url, alt);
-                let file_id = parse_file_id_from_url(url);
-                attachments.push(PendingAttachment::from_existing(
-                    alt.to_string(),
-                    url.to_string(),
-                    true,
-                    is_vid,
-                    file_id,
-                ));
-                remaining = &after[close_paren + 1..];
-                continue;
-            }
-        }
-
-        // 2. Файловая ссылка: [name](file:id) или [name](http.../files/id)
-        if remaining.starts_with('[')
-            && let Some(close_bracket) = remaining.find("](")
-        {
-            let name = &remaining[1..close_bracket];
-            let after = &remaining[close_bracket + 2..];
-            if let Some(close_paren) = after.find(')') {
-                let link = &after[..close_paren];
-                if link.starts_with("file:")
-                    || link.starts_with("file_id:")
-                    || link.contains("/files/")
-                {
-                    let file_id = parse_file_id_from_url(link);
-                    attachments.push(PendingAttachment::from_existing(
-                        name.to_string(),
-                        link.to_string(),
-                        false,
-                        false,
-                        file_id,
-                    ));
-                    remaining = &after[close_paren + 1..];
-                    continue;
+    let (text, media) = extract_message_media_and_text(content);
+    let attachments = media
+        .into_iter()
+        .map(|item| {
+            let (name, url, preview, video, id) = match item {
+                ParsedAttachment::Image { name, url } => {
+                    let id = parse_file_id_from_url(&url);
+                    (name, url, true, false, id)
                 }
-            }
-        }
+                ParsedAttachment::Video { name, url } => {
+                    let id = parse_file_id_from_url(&url);
+                    (name, url, true, true, id)
+                }
+                ParsedAttachment::File { name, file_id, url } => (name, url, false, false, file_id),
+            };
+            PendingAttachment::from_existing(name, url, preview, video, id)
+        })
+        .collect();
+    (text, attachments)
+}
 
-        let next_char = match remaining.chars().next() {
-            Some(c) => c,
-            None => break,
-        };
-        clean_text.push(next_char);
-        remaining = &remaining[next_char.len_utf8()..];
+#[cfg(test)]
+mod tests {
+    use super::parse_file_id_from_url;
+    use gilvave_core::ids::FileId;
+
+    #[test]
+    fn media_ids_are_parsed_at_utf8_boundaries() {
+        let id = FileId::new();
+        for prefix in ["file:", "file_id:", "https://example.org/files/"] {
+            assert_eq!(
+                parse_file_id_from_url(&format!("{prefix}{id}?v=1")),
+                Some(id)
+            );
+            let text = format!("{prefix}x{}", "🙂".repeat(10));
+            assert_eq!(parse_file_id_from_url(&text), None);
+        }
     }
 
-    (clean_text.trim().to_string(), attachments)
+    #[test]
+    fn code_and_escaped_markdown_are_not_attachments() {
+        let input = "~~~md\n![x](https://example.org/x)\n~~~\n\n`[file](file:example)`\n\n![фото](https://example.org/a(b).png)";
+        let (text, media) = super::extract_message_media_and_text(input);
+        assert_eq!(media.len(), 1);
+        assert!(
+            matches!(&media[0], super::ParsedAttachment::Image {name,url} if name == "фото" && url.ends_with("a(b).png"))
+        );
+        assert!(text.contains("![x](https://example.org/x)"));
+        assert!(text.contains("[file](file:example)"));
+        let (edit, pending) = super::extract_attachments_from_markdown(input);
+        assert_eq!(text, edit);
+        assert_eq!(pending.len(), 1);
+    }
 }

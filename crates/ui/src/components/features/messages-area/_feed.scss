@@ -1,6 +1,19 @@
 @use '../../common/variables' as *;
 @use '../../common/mixins' as *;
 
+.history-action {
+    align-self: center;
+    min-height: 44px;
+    max-width: 100%;
+    padding: 8px 16px;
+    color: $color-text-heading;
+    background: $color-bg-panel-dark;
+    border: 1px solid $color-border-container;
+    border-radius: $radius-lg;
+    cursor: pointer;
+    &:hover, &:focus-visible { background: $color-bg-panel-hover; }
+}
+
 .messages-list {
     flex: 1;
     overflow-y: auto;

@@ -1,6 +1,6 @@
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
+mod bridge_tests {
     use std::{
         num::NonZeroU16,
         sync::{Arc, Mutex},

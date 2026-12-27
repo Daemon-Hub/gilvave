@@ -10,6 +10,7 @@ pub fn WorkbenchSettings() -> View {
     let current_theme = modal_context.app_theme;
     let custom_themes_sig = modal_context.custom_themes;
     let is_windowed_sig = modal_context.is_windowed_mode;
+    let wrap_markdown = modal_context.wrap_markdown;
     let is_show_greeting_sig = modal_context.is_show_greeting;
     let is_show_quick_actions_sig = modal_context.is_show_quick_actions;
 
@@ -37,10 +38,10 @@ pub fn WorkbenchSettings() -> View {
         div(class="vscode-setting-item") {
             div(class="vscode-setting-header") {
                 span(class="vscode-setting-category") { "Workbench › Appearance: " }
-                span(class="vscode-setting-name") { "Color Theme" }
+                span(class="vscode-setting-name") { "Цветовая тема" }
             }
             p(class="vscode-setting-desc") {
-                "Выберите встроенную или установленную пользовательскую тему интерфейса Gilvave. Как в VS Code, вы можете скачивать темы из каталога или загружать JSON-файлы."
+                "Выберите тему из списка, установите её из каталога или загрузите файл JSON."
             }
             div(class="vscode-select-wrapper") {
                 button(
@@ -144,11 +145,33 @@ pub fn WorkbenchSettings() -> View {
             }
         }
 
-        // Windowed Mode vs Frameless Fullbleed Toggle
-        div(class="vscode-setting-item") {
+        div(class="vscode-setting-item markdown-setting") {
+            div(class="vscode-setting-header") {
+                span(class="vscode-setting-name") { "Перенос строк в Markdown" }
+            }
+            p(id="wrap-markdown-description", class="vscode-setting-desc") {
+                "Длинные строки кода и таблицы помещаются по ширине чата. Отключите перенос для горизонтальной прокрутки."
+            }
+            button(
+                class="vscode-toggle-row",
+                r#type="button",
+                role="switch",
+                aria-label="Перенос строк в Markdown",
+                aria-describedby="wrap-markdown-description",
+                aria-checked=move || if wrap_markdown.get() { "true" } else { "false" },
+                on:click=move |_| wrap_markdown.set(!wrap_markdown.get()),
+            ) {
+                span(class=move || if wrap_markdown.get() { "vscode-switch active" } else { "vscode-switch" }) {
+                    span(class="vscode-switch-thumb")
+                }
+                span(class="vscode-switch-label") { (if wrap_markdown.get() { "Перенос включён" } else { "Перенос выключен" }) }
+            }
+        }
+
+        div(class="vscode-setting-item", data-desktop-only="true") {
             div(class="vscode-setting-header") {
                 span(class="vscode-setting-category") { "Workbench › Appearance: " }
-                span(class="vscode-setting-name") { "Windowed Mode (Floating Frame)" }
+                span(class="vscode-setting-name") { "Оконный режим" }
             }
             p(class="vscode-setting-desc") {
                 "Отображать отступы и фоновое свечение вокруг рабочей панели. Отключите, чтобы рабочая область заполнила весь экран без зазоров по краям."
@@ -192,7 +215,7 @@ pub fn WorkbenchSettings() -> View {
         div(class="vscode-setting-item") {
             div(class="vscode-setting-header") {
                 span(class="vscode-setting-category") { "Workbench › Home: " }
-                span(class="vscode-setting-name") { "Greeting Banner" }
+                span(class="vscode-setting-name") { "Приветствие" }
             }
             p(class="vscode-setting-desc") {
                 "Отображать приветственный баннер на главном экране."
@@ -230,7 +253,7 @@ pub fn WorkbenchSettings() -> View {
         div(class="vscode-setting-item") {
             div(class="vscode-setting-header") {
                 span(class="vscode-setting-category") { "Workbench › Home: " }
-                span(class="vscode-setting-name") { "Quick Access Cards" }
+                span(class="vscode-setting-name") { "Быстрые действия" }
             }
             p(class="vscode-setting-desc") {
                 "Отображать карточки быстрого доступа (создание сервера, каталог сообществ) на главном экране."

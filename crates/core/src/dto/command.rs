@@ -20,6 +20,14 @@ use crate::{
     settings::DeviceInfo,
 };
 
+/// A local history window addressed by message ID in the channel's SQLite index.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum CachedHistory {
+    Latest,
+    Before(MessageId),
+    Around(MessageId),
+}
+
 // TODO(security): Replace derived Debug on CommandArgs and CommandResponse or wrap sensitive
 // fields (SetAccessToken, SetRefreshToken, GetAccessToken, GetRefreshToken, and future proxy
 // credentials) in a redacting secret type so tokens/passwords cannot leak into tracing or
@@ -48,7 +56,7 @@ pub enum CommandArgs {
     GetCachedMessages {
         channel_id: ChannelId,
         limit: usize,
-        before: Option<MessageId>,
+        position: CachedHistory,
     },
     SyncCachedMessages {
         channel_id: ChannelId,

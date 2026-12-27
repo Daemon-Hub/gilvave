@@ -25,31 +25,10 @@ pub const MESSAGE_COUNTER_VISIBLE_CHARS: usize = 4_096;
 /// 2. Вырезает невидимые символы нулевой ширины (сохраняя корректные ZWJ и селекторы вариантов в эмодзи)
 /// 3. Ограничивает количество комбинируемых диакритических знаков до максимум 2 на символ (нейтрализация Zalgo)
 /// 4. Сохраняет естественный мультиязычный текст (кириллицу, латиницу, акценты, эмодзи, фрагменты кода)
+#[must_use]
 pub fn sanitize_message(content: &str) -> String {
-    let bytes = content.as_bytes();
-    let is_all_ascii = {
-        let (chunks, rem) = bytes.as_chunks::<8>();
-        let mut has_high = false;
-        for chunk in chunks {
-            let word = u64::from_le_bytes(*chunk);
-            if (word & 0x8080_8080_8080_8080) != 0 {
-                has_high = true;
-                break;
-            }
-        }
-        if !has_high {
-            for &b in rem {
-                if b >= 0x80 {
-                    has_high = true;
-                    break;
-                }
-            }
-        }
-        !has_high
-    };
-
-    if is_all_ascii {
-        return content.to_string();
+    if content.is_ascii() {
+        return content.to_owned();
     }
 
     let mut sanitized = String::with_capacity(content.len());
@@ -104,156 +83,82 @@ pub fn sanitize_message(content: &str) -> String {
     sanitized
 }
 
-/// Подсчитывает количество реальных напечатанных пользователем символов в сообщении,
-/// исключая технические URL вложений (data-URL, S3-ссылки, file-ID).
+/// Считает введённые символы. Для файла учитывает имя, для картинки пропускает всю разметку.
+#[must_use]
 pub fn count_typed_chars(content: &str) -> usize {
-    let bytes = content.as_bytes();
-    let len = bytes.len();
+    let mut remaining = content;
     let mut count = 0;
-    let mut i = 0;
-
-    while i < len {
-        // Проверяем начало изображения ![alt](url)
-        if bytes[i] == b'!' && i + 1 < len && bytes[i + 1] == b'[' {
-            let mut j = i + 2;
-            while j < len && bytes[j] != b']' {
-                j += 1;
-            }
-            if j < len && bytes[j] == b']' && j + 1 < len && bytes[j + 1] == b'(' {
-                let mut k = j + 2;
-                while k < len && bytes[k] != b')' {
-                    k += 1;
-                }
-                if k < len && bytes[k] == b')' {
-                    let link_target = &bytes[j + 2..k];
-                    let is_data_img = link_target.starts_with(b"data:image/")
-                        && link_target.len() <= MAX_EXEMPT_DATA_IMAGE_BYTES;
-                    let is_attachment_target = is_data_img
-                        || (link_target.len() <= MAX_EXEMPT_ATTACHMENT_URL_BYTES
-                            && (link_target.starts_with(b"file:")
-                                || link_target.starts_with(b"file_id:")
-                                || link_target.starts_with(b"blob:")
-                                || link_target.starts_with(b"/files/")
-                                || link_target.starts_with(b"http://")
-                                || link_target.starts_with(b"https://")
-                                || link_target.windows(7).any(|w| w == b"/files/")));
-                    if is_attachment_target {
-                        // Изображения-вложения не считаются за напечатанный текст
-                        i = k + 1;
-                        continue;
-                    }
-                }
-            }
-        }
-
-        // Проверяем ссылку на файл [name](file:id) или [name](url)
-        if bytes[i] == b'[' {
-            let mut j = i + 1;
-            while j < len && bytes[j] != b']' {
-                j += 1;
-            }
-            if j < len && bytes[j] == b']' && j + 1 < len && bytes[j + 1] == b'(' {
-                let mut k = j + 2;
-                while k < len && bytes[k] != b')' {
-                    k += 1;
-                }
-                if k < len && bytes[k] == b')' {
-                    let link_target = &bytes[j + 2..k];
-                    let is_data_img = link_target.starts_with(b"data:image/")
-                        && link_target.len() <= MAX_EXEMPT_DATA_IMAGE_BYTES;
-                    if is_data_img
-                        || (link_target.len() <= MAX_EXEMPT_ATTACHMENT_URL_BYTES
-                            && (link_target.starts_with(b"file:")
-                                || link_target.starts_with(b"file_id:")
-                                || link_target.starts_with(b"blob:")
-                                || link_target.windows(7).any(|w| w == b"/files/")))
-                    {
-                        // Учитываем видимое имя файла [name], но пропускаем технический URL вложения
-                        let name_bytes = &bytes[i + 1..j];
-                        for &b in name_bytes {
-                            if (b & 0xC0) != 0x80 {
-                                count += 1;
-                            }
-                        }
-                        i = k + 1;
-                        continue;
-                    }
-                }
-            }
-        }
-
-        // Проверяем прямые data:image/... URL ограниченной длины
-        if i + 11 <= len && &bytes[i..i + 11] == b"data:image/" {
-            let start = i;
-            while i < len
-                && i - start <= MAX_EXEMPT_DATA_IMAGE_BYTES
-                && bytes[i] != b' '
-                && bytes[i] != b'\t'
-                && bytes[i] != b'\n'
-                && bytes[i] != b'\r'
-                && bytes[i] != b')'
-                && bytes[i] != b'"'
+    while let Some((prefix, body)) = remaining.split_once('[') {
+        let Some((name, _)) = body.as_bytes().split_once(|&b| b == b']') else {
+            break;
+        };
+        let Some((name, tail)) = body.split_at_checked(name.len()) else {
+            break;
+        };
+        if let Some(target) = tail.strip_prefix("](") {
+            let Some((url, rest)) = target.split_once(')') else {
+                break;
+            };
+            let image = prefix.strip_suffix('!');
+            if (url.len() <= MAX_EXEMPT_ATTACHMENT_URL_BYTES
+                && (url.starts_with("file:")
+                    || url.starts_with("file_id:")
+                    || url.starts_with("blob:")
+                    || (image.is_some()
+                        && (url.starts_with("http://") || url.starts_with("https://")))
+                    || url.contains("/files/")))
+                || (url.len() <= MAX_EXEMPT_DATA_IMAGE_BYTES && url.starts_with(DATA_IMAGE))
             {
-                i += 1;
-            }
-            if i - start <= MAX_EXEMPT_DATA_IMAGE_BYTES {
-                continue;
-            }
-            i = start;
-        }
-
-        // SWAR fast-path: scan 8 bytes of plain ASCII text in a single step
-        if let Some(chunk) = bytes.get(i..i + 8)
-            && let Ok(arr) = <[u8; 8]>::try_from(chunk)
-        {
-            let word = u64::from_le_bytes(arr);
-            let has_high_bit = (word & 0x8080_8080_8080_8080) != 0;
-
-            let xor_excl = word ^ 0x2121_2121_2121_2121;
-            let has_excl =
-                (xor_excl.wrapping_sub(0x0101_0101_0101_0101) & !xor_excl & 0x8080_8080_8080_8080)
-                    != 0;
-
-            let xor_brack = word ^ 0x5B5B_5B5B_5B5B_5B5B;
-            let has_brack = (xor_brack.wrapping_sub(0x0101_0101_0101_0101)
-                & !xor_brack
-                & 0x8080_8080_8080_8080)
-                != 0;
-
-            let xor_d = word ^ 0x6464_6464_6464_6464;
-            let has_d =
-                (xor_d.wrapping_sub(0x0101_0101_0101_0101) & !xor_d & 0x8080_8080_8080_8080) != 0;
-
-            if !has_high_bit && !has_excl && !has_brack && !has_d {
-                count += 8;
-                i += 8;
+                count += match image {
+                    Some(text) => count_plain_chars(text),
+                    None => count_plain_chars(prefix) + name.chars().count(),
+                };
+                remaining = rest;
                 continue;
             }
         }
-
-        if (bytes[i] & 0xC0) != 0x80 {
-            count += 1;
-        }
-        i += 1;
+        count += count_plain_chars(prefix) + count_plain_chars(name) + 1;
+        remaining = tail;
     }
-
-    count
+    count + count_plain_chars(remaining)
 }
 
-/// Валидирует содержимое сообщения чата:
-/// - Отклоняет слишком большие payload в байтах до разбора
-/// - Очищает от вредоносных эксплойтов Unicode
-/// - Отклоняет визуально пустые сообщения (состоящие только из пробелов или удалённых скрытых символов)
-/// - Ограничивает максимальную длину напечатанного сообщения (не более 16384 символов)
+const DATA_IMAGE: &str = "data:image/";
+
+#[inline]
+fn count_plain_chars(text: &str) -> usize {
+    if text.len() < DATA_IMAGE.len() || !text.contains(DATA_IMAGE) {
+        return text.chars().count();
+    }
+    count_inline_images(text)
+}
+
+fn count_inline_images(mut text: &str) -> usize {
+    let mut count = 0;
+    while let Some((prefix, data)) = text.split_once(DATA_IMAGE) {
+        count += prefix.chars().count();
+        let end = data
+            .find([' ', '\t', '\n', '\r', ')', '"'])
+            .unwrap_or(data.len());
+        let (payload, rest) = data.split_at(end);
+        if DATA_IMAGE.len() + payload.len() > MAX_EXEMPT_DATA_IMAGE_BYTES {
+            count += DATA_IMAGE.len() + payload.chars().count();
+        }
+        text = rest;
+    }
+    count + text.chars().count()
+}
+
+/// Возвращает очищенный текст, сохраняя исходные пробелы.
+///
+/// # Errors
+/// Отклоняет пустой текст и превышение лимита байтов или символов.
 pub fn validate_message(content: &str) -> Result<String, &'static str> {
     if content.len() > MAX_RAW_MESSAGE_BYTES {
         return Err("Сообщение превышает допустимый размер в байтах");
     }
 
     let sanitized = sanitize_message(content);
-    if sanitized.len() > MAX_RAW_MESSAGE_BYTES {
-        return Err("Сообщение превышает допустимый размер в байтах");
-    }
 
     let trimmed = sanitized.trim();
 

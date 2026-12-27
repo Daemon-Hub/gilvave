@@ -14,12 +14,85 @@
     display: flex;
     flex-direction: column;
 
+    .settings-identity, .settings-back { display: none; }
+
     @include respond-to(md) {
-        width: 95vw;
-        max-width: 95vw;
-        height: 92vh;
-        max-height: 92vh;
-        border-radius: $radius-md;
+        &.server-modal {
+            width: 100%;
+            max-width: none;
+            height: 100dvh;
+            max-height: 100%;
+            min-height: 0;
+            border: 0;
+            border-radius: 0;
+            padding: 0;
+        }
+
+        .profile-sidebar-tabs button[data-desktop-only="true"],
+        .profile-content-body [data-desktop-only="true"],
+        &:not(.in-section) .profile-content-body,
+        &.in-section .profile-sidebar-tabs { display: none; }
+
+        &.in-section .settings-back {
+            @include flex-center;
+            @include focus-visible-ring;
+            background: transparent;
+            color: $color-text-heading;
+            border: none;
+            border-radius: $radius-sm;
+            width: 44px;
+            height: 44px;
+            flex: none;
+            cursor: pointer;
+            svg { width: 21px; height: 21px; }
+        }
+
+        .settings-identity {
+            display: block;
+            flex: none;
+            margin: 0 -16px 10px;
+            background: $color-bg-panel-dark;
+            border-bottom: 1px solid $color-border-subtle;
+
+            img { display: block; width: 100%; height: 100%; object-fit: cover; }
+        }
+
+        .settings-banner {
+            height: clamp(82px, 15dvh, 144px);
+            background: $gradient-banner-default;
+        }
+
+        .settings-identity-name {
+            display: flex;
+            gap: 14px;
+            align-items: flex-end;
+            padding: 0 20px 16px;
+            margin-top: -30px;
+            position: relative;
+
+            strong {
+                color: $color-text-heading;
+                font-size: 19px;
+                line-height: 1.3;
+                margin-block: 38px 6px;
+                min-width: 0;
+                overflow-wrap: anywhere;
+            }
+        }
+
+        .settings-avatar {
+            @include flex-center;
+            width: 72px;
+            height: 72px;
+            border-radius: 50%;
+            overflow: hidden;
+            flex: none;
+            border: 4px solid $color-bg-panel-dark;
+            background: $gradient-message-avatar;
+            color: $color-text-on-accent;
+            font-size: 26px;
+            font-weight: $font-weight-bold;
+        }
     }
 
     .profile-modal-top-bar {
@@ -30,6 +103,13 @@
         background: $color-bg-container-dark;
         border-bottom: 1px solid $color-border-subtle;
         flex-shrink: 0;
+
+        @include respond-to(md) {
+            gap: 6px;
+            padding: 4px 8px 4px 12px;
+            .profile-modal-title { flex: 1; min-width: 0; padding-left: 4px; }
+            .modal-close-icon-btn { width: 44px; height: 44px; }
+        }
 
         .profile-modal-title {
             font-size: $font-size-base;
@@ -44,13 +124,12 @@
 
     .profile-modal-layout {
         display: flex;
-        min-height: 520px;
         flex: 1;
         min-height: 0;
+        min-width: 0;
 
         @include respond-to(md) {
             flex-direction: column;
-            min-height: auto;
             overflow: hidden;
         }
     }
@@ -66,42 +145,43 @@
         border-right: 1px solid $color-border-subtle;
         flex-shrink: 0;
 
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior-y: contain;
+
         @include respond-to(md) {
             width: 100%;
-            flex-direction: row;
-            padding: 8px 12px;
-            gap: 6px;
-            border-right: none;
-            border-bottom: 1px solid $color-border-subtle;
-            overflow-x: auto;
-            flex-wrap: nowrap;
-            box-sizing: border-box;
-            scrollbar-width: none;
-            -ms-overflow-style: none;
+            flex: 1;
+            padding: 0 16px max(14px, env(safe-area-inset-bottom));
+            gap: 0;
+            border: 0;
+            overflow-x: hidden;
 
-            &::-webkit-scrollbar {
-                display: none;
-                width: 0;
-                height: 0;
-            }
+            h4 { display: none; }
+            .profile-tab-divider { margin-block: 8px; flex: none; }
 
-            h4 {
-                display: none;
-            }
-
-            .profile-tab-divider {
-                display: none;
-            }
-
-            .profile-tab-item {
-                flex-shrink: 0;
-                padding: 7px 12px;
-                font-size: $font-size-xs;
-
-                &.logout {
-                    margin-top: 0;
-                    margin-left: auto;
+            button.profile-tab-item {
+                min-height: 54px;
+                flex: none;
+                padding: 10px 8px;
+                gap: 14px;
+                font-size: 15px;
+                color: $color-text-heading;
+                border-radius: 0;
+                &.active { background: transparent; }
+                &:active { background: $color-bg-panel-active; }
+                svg { width: 20px; height: 20px; }
+                &:not(.logout)::after {
+                    content: '';
+                    flex: none;
+                    margin: 0 6px 0 auto;
+                    width: 8px;
+                    height: 8px;
+                    border-block-start: 2px solid $color-text-muted;
+                    border-inline-end: 2px solid $color-text-muted;
+                    transform: rotate(45deg);
                 }
+                &.logout { margin-top: 0; color: $color-danger; }
             }
         }
 
@@ -115,6 +195,11 @@
         }
 
         .profile-tab-item {
+            @include focus-visible-ring;
+            background: transparent;
+            border: none;
+            text-align: left;
+            font-family: inherit;
             padding: 10px 12px;
             border-radius: $radius-sm;
             cursor: pointer;
@@ -167,13 +252,20 @@
 
     .profile-content-body {
         flex: 1;
+        min-height: 0;
+        min-width: 0;
         padding: 28px;
         overflow-y: auto;
+        overscroll-behavior: contain;
+        overflow-wrap: anywhere;
         @include scrollbar(4px, $color-white-alpha-10);
 
         @include respond-to(md) {
-            padding: 14px 16px;
-
+            padding: 16px 14px max(18px, env(safe-area-inset-bottom));
+            .tab-pane { min-width: 0; }
+            .input-group input, .input-group textarea { font-size: 16px; min-height: 44px; }
+            .modal-footer-buttons button { min-height: 44px; }
+            .theme-settings-pane .vscode-setting-item { padding: 12px; }
         }
     }
 }

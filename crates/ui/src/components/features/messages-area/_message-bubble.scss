@@ -1,17 +1,48 @@
 @use '../../common/variables' as *;
 @use '../../common/mixins' as *;
 
+@mixin stack-table-rows {
+    display: block;
+    thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
+    tbody { display: block; }
+    tr {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(108px, 100%), 1fr));
+        & + tr { border-top: 2px solid $color-border-container; }
+    }
+    td {
+        min-width: 0;
+        padding: 6px 8px;
+        text-align: start !important;
+        font-size: $font-size-sm;
+        &::before {
+            content: attr(data-column);
+            display: block;
+            font-size: $font-size-xs;
+            font-weight: $font-weight-semibold;
+            color: $color-text-label;
+            margin-bottom: 3px;
+        }
+    }
+}
+
 .message {
     .message-bubble {
         background: $color-bg-message;
         border: 1px solid $color-border-bubble;
         border-radius: 4px 14px 14px 14px;
         padding: 8px 14px;
-        display: inline-block;
+        display: block;
+        min-width: 0;
         max-width: 100%;
-        word-break: break-word;
-        overflow-wrap: break-word;
-        contain: paint;
+        overflow-wrap: anywhere;
+        box-sizing: border-box;
         box-shadow: 0 2px 6px $color-black-alpha-20;
         transition: border-color 0.15s ease, background 0.15s ease;
         position: relative;
@@ -30,9 +61,13 @@
         }
 
         .message-markdown-content {
-            display: inline-block;
+            display: block;
+            min-width: 0;
             max-width: 100%;
-            word-break: break-word;
+            overflow-wrap: anywhere;
+            word-break: normal;
+            img:not(.chat-inline-emoji) { max-width: 100%; height: auto; }
+            :where(ul, ol) :where(ul, ol) { padding-inline-start: 1em; }
 
             > p:first-child {
                 margin-top: 0;
@@ -47,8 +82,10 @@
                 line-height: 1.48;
                 color: $color-text-chat;
                 font-size: 14px;
-                white-space: pre-wrap;
-                word-break: break-word;
+                display: block;
+                white-space: normal;
+                overflow-wrap: anywhere;
+                word-break: normal;
 
                 &:only-child {
                     margin-bottom: 0;
@@ -128,8 +165,13 @@
                 border-radius: $radius-md;
                 background: $color-bg-panel-darkest;
                 border: 1px solid $color-white-alpha-08;
-                overflow-x: auto;
-                @include scrollbar(6px, $color-white-alpha-18);
+                max-width: 100%;
+                min-width: 0;
+                box-sizing: border-box;
+                white-space: pre-wrap;
+                overflow-wrap: anywhere;
+                word-break: normal;
+                tab-size: 4;
 
                 code {
                     padding: 0;
@@ -138,11 +180,15 @@
                     color: $color-text-chat;
                     font-size: 13px;
                     line-height: 1.45;
-                    white-space: pre;
-                    word-break: normal;
+                    white-space: inherit;
+                    overflow-wrap: inherit;
+                    word-break: inherit;
                 }
             }
 
+            ul { list-style-type: disc; }
+            ol { list-style-type: decimal; }
+            ul ul { list-style-type: circle; }
             ul, ol {
                 margin: 4px 0 6px;
                 padding-left: 22px;
@@ -157,25 +203,44 @@
                 }
             }
 
+            .markdown-table {
+                container-type: inline-size;
+                width: 100%;
+                min-width: 0;
+                margin: 8px 0;
+            }
+
             table {
                 border-collapse: collapse;
-                margin: 8px 0;
+                width: 100%;
+                table-layout: fixed;
                 max-width: 100%;
-                font-size: 13px;
                 border: 1px solid $color-white-alpha-10;
                 border-radius: $radius-sm;
                 overflow: hidden;
 
                 th, td {
                     border: 1px solid $color-white-alpha-10;
-                    padding: 6px 10px;
+                    padding: 6px clamp(2px, 1vw, 10px);
                     text-align: left;
+                    white-space: normal;
+                    overflow-wrap: anywhere;
+                    word-break: normal;
                 }
 
                 th {
                     background: $color-white-alpha-06;
                     font-weight: 600;
                     color: $color-text-heading;
+                }
+
+                .messages-area[data-wrap-markdown="true"] &:has(th:nth-child(9)) {
+                    @include stack-table-rows;
+                }
+                @container (max-width: 440px) {
+                    .messages-area[data-wrap-markdown="true"] &:has(th:nth-child(5)) {
+                        @include stack-table-rows;
+                    }
                 }
 
                 tr:nth-child(even) td {
@@ -275,25 +340,6 @@
                     color: $color-icon-cyan;
                     opacity: 0.9;
                 }
-
-                &.is-failed {
-                    color: $color-danger;
-                    display: inline-flex;
-                    align-items: center;
-                    gap: 3px;
-
-                    svg {
-                        color: $color-danger;
-                        stroke: $color-danger;
-                    }
-
-                    .message-failed-label {
-                        font-size: 10px;
-                        font-weight: 600;
-                        color: $color-danger;
-                        user-select: none;
-                    }
-                }
             }
         }
 
@@ -323,6 +369,27 @@
 
     &.chained.group-last .message-bubble {
         border-radius: 4px 4px 14px 14px;
+    }
+}
+
+
+.messages-area[data-wrap-markdown="false"] .message .message-bubble .message-markdown-content {
+    pre, .markdown-table {
+        overflow-x: auto;
+        overscroll-behavior-x: contain;
+        @include scrollbar(6px, $color-white-alpha-18);
+    }
+    pre, pre code {
+        white-space: pre;
+        overflow-wrap: normal;
+        word-break: normal;
+    }
+    table {
+        table-layout: auto;
+        width: max-content;
+        min-width: 100%;
+        max-width: none;
+        th, td { white-space: nowrap; }
     }
 }
 

@@ -5,13 +5,15 @@ use sycamore::prelude::*;
 use wasm_bindgen::{JsCast, prelude::Closure};
 
 use crate::components::common::{
-    ChannelContext, CreateServerContext, ServerContext, UiModalContext,
+    ChannelContext, CreateServerContext, ServerContext, UiModalContext, VoiceContext,
+    uses_mobile_layout,
 };
 
 pub(crate) fn setup_android_back_button(
     modal_ctx: UiModalContext,
     chan_ctx: ChannelContext,
     create_srv_ctx: CreateServerContext,
+    voice_ctx: VoiceContext,
 ) {
     if let Some(window) = web_sys::window() {
         let on_android_back = Closure::<dyn Fn() -> bool>::new(move || {
@@ -22,6 +24,14 @@ pub(crate) fn setup_android_back_button(
             }
             if modal_ctx.lightbox_image.with(|img| img.is_some()) {
                 modal_ctx.lightbox_image.set(None);
+                return true;
+            }
+            if voice_ctx.is_capture_picker_open.get() {
+                voice_ctx.is_capture_picker_open.set(false);
+                return true;
+            }
+            if voice_ctx.is_quality_menu_open.get() {
+                voice_ctx.is_quality_menu_open.set(false);
                 return true;
             }
             // Priority 1: Message editing/replying/forwarding/editor modals
@@ -67,7 +77,13 @@ pub(crate) fn setup_android_back_button(
                 return true;
             }
             if modal_ctx.is_profile_settings_open.get() {
-                modal_ctx.is_profile_settings_open.set(false);
+                if modal_ctx.show_logout_confirm.get() {
+                    modal_ctx.show_logout_confirm.set(false);
+                } else if modal_ctx.settings_tab.get().is_some() && uses_mobile_layout() {
+                    modal_ctx.settings_tab.set(None);
+                } else {
+                    modal_ctx.is_profile_settings_open.set(false);
+                }
                 return true;
             }
             // Priority 3: Active DM chat -> back to chats list
@@ -97,15 +113,61 @@ pub(crate) fn setup_android_back_button(
             });
         let _ =
             window.add_event_listener_with_callback("keydown", on_esc_key.as_ref().unchecked_ref());
-        on_esc_key.forget();
 
         let _ = js_sys::Reflect::set(
             &window,
             &wasm_bindgen::JsValue::from_str("__onAndroidBackPressed"),
             on_android_back.as_ref().unchecked_ref(),
         );
-        on_android_back.forget();
+        on_cleanup(move || {
+            let _ = window.remove_event_listener_with_callback(
+                "keydown",
+                on_esc_key.as_ref().unchecked_ref(),
+            );
+            let key = wasm_bindgen::JsValue::from_str("__onAndroidBackPressed");
+            if js_sys::Reflect::get(&window, &key)
+                .is_ok_and(|current| current == *on_android_back.as_ref())
+            {
+                let _ = js_sys::Reflect::delete_property(&window, &key);
+            }
+        });
     }
+}
+
+fn handles_touch_locally(event: &web_sys::TouchEvent) -> bool {
+    let Some(target) = event
+        .target()
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+    else {
+        return true;
+    };
+    if target.closest("input, textarea, select, [contenteditable], button, video, audio, [role=slider], [data-no-swipe]")
+        .ok().flatten().is_some() {
+        return true;
+    }
+    // Decide ownership at touchstart, including when a nested scroller is at an edge.
+    let mut ancestor = Some(target);
+    while let Some(element) = ancestor {
+        if element.class_list().contains("home-panel-container") {
+            break;
+        }
+        if element.scroll_width() > element.client_width() + 1
+            && let Some(style) =
+                web_sys::window().and_then(|win| win.get_computed_style(&element).ok().flatten())
+            && matches!(
+                style.get_property_value("overflow-x").as_deref(),
+                Ok("auto" | "scroll" | "overlay")
+            )
+        {
+            return true;
+        }
+        ancestor = element.parent_element();
+    }
+    false
+}
+
+fn navigation_swipe(dx: f64, dy: f64) -> bool {
+    dx.abs() >= 60.0 && dx.abs() > 1.4 * dy.abs()
 }
 
 pub(crate) fn use_swipe_gestures(
@@ -113,6 +175,7 @@ pub(crate) fn use_swipe_gestures(
     ui_modal_context: UiModalContext,
     server_context: ServerContext,
 ) -> (
+    impl Fn(web_sys::TouchEvent) + Copy + 'static,
     impl Fn(web_sys::TouchEvent) + Copy + 'static,
     impl Fn(web_sys::TouchEvent) + Copy + 'static,
 ) {
@@ -131,54 +194,60 @@ pub(crate) fn use_swipe_gestures(
         }
     });
 
-    let touch_start_x = create_signal(0.0f64);
-    let touch_start_y = create_signal(0.0f64);
-
+    let start = create_signal(None);
+    let on_touch_cancel = move |_: web_sys::TouchEvent| start.set_silent(None);
     let on_touch_start = move |e: web_sys::TouchEvent| {
+        start.set_silent(None);
+        if e.touches().length() != 1 || !uses_mobile_layout() || handles_touch_locally(&e) {
+            return;
+        }
         if let Some(touch) = e.touches().get(0) {
-            touch_start_x.set(touch.client_x() as f64);
-            touch_start_y.set(touch.client_y() as f64);
+            start.set_silent(Some((
+                touch.identifier(),
+                touch.client_x(),
+                touch.client_y(),
+            )));
         }
     };
-
     let on_touch_end = move |e: web_sys::TouchEvent| {
-        if let Some(target) = e.target()
-            && let Ok(el) = target.dyn_into::<web_sys::HtmlElement>()
+        let Some((id, x, y)) = start.replace_silent(None) else {
+            return;
+        };
+        if e.touches().length() == 0
+            && let Some(touch) = e.changed_touches().get(0)
+            && touch.identifier() == id
         {
-            let tag = el.tag_name().to_lowercase();
-            if tag == "input" || tag == "textarea" || el.is_content_editable() {
-                return;
-            }
-        }
-
-        if let Some(touch) = e.changed_touches().get(0) {
-            let dx = (touch.client_x() as f64) - touch_start_x.get();
-            let dy = (touch.client_y() as f64) - touch_start_y.get();
-
-            // Swipe threshold: at least 60px horizontal, with horizontal dominance (dx > 1.4 * dy)
-            if dx.abs() > 60.0 && dx.abs() > 1.4 * dy.abs() {
+            let dx = f64::from(touch.client_x()) - f64::from(x);
+            let dy = f64::from(touch.client_y()) - f64::from(y);
+            if navigation_swipe(dx, dy) {
                 let is_in_server = server_context.current.with(|c| c.is_some());
                 let is_in_channel = channel_context.current.with(|c| c.is_some());
                 let is_in_dm = ui_modal_context.selected_dm_name.with(|dm| dm.is_some());
 
                 if dx > 0.0 {
                     // Swipe right -> return from active chat to channel/chats list
-                    if is_in_channel {
-                        channel_context.current.set(None);
-                    } else if is_in_dm {
+                    if is_in_dm {
                         ui_modal_context.selected_dm_name.set(None);
+                    } else if is_in_channel {
+                        channel_context.current.set(None);
                     }
                 } else {
                     // Swipe left -> return to active chat from channel/chats list
                     if is_in_server && !is_in_channel {
-                        if let Some(ch) = last_selected_channel.get_clone() {
+                        let last = last_selected_channel.get_clone().filter(|ch| {
+                            channel_context
+                                .text
+                                .with_untracked(|list| list.iter().any(|c| c.id == ch.id))
+                                || channel_context
+                                    .voice
+                                    .with_untracked(|list| list.iter().any(|c| c.id == ch.id))
+                        });
+                        if let Some(ch) = last.or_else(|| {
+                            channel_context
+                                .text
+                                .with_untracked(|list| list.first().cloned())
+                        }) {
                             channel_context.current.set(Some(ch));
-                        } else {
-                            let first_text =
-                                channel_context.text.with(|list| list.first().cloned());
-                            if let Some(ch) = first_text {
-                                channel_context.current.set(Some(ch));
-                            }
                         }
                     } else if !is_in_server
                         && !is_in_dm
@@ -191,5 +260,18 @@ pub(crate) fn use_swipe_gestures(
         }
     };
 
-    (on_touch_start, on_touch_end)
+    (on_touch_start, on_touch_end, on_touch_cancel)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::navigation_swipe;
+
+    #[test]
+    fn only_long_horizontal_swipes_navigate() {
+        assert!(!navigation_swipe(59.0, 0.0));
+        assert!(!navigation_swipe(80.0, 65.0));
+        assert!(navigation_swipe(60.0, 1.0));
+        assert!(navigation_swipe(-90.0, -12.0));
+    }
 }

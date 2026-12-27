@@ -1,128 +1,120 @@
-//! Enriched message presentation logic (grouping, date dividers, avatars, unread markers).
+//! Lightweight keyed rows for the visible message window.
+use std::{
+    collections::{HashMap, hash_map::DefaultHasher},
+    hash::{Hash, Hasher},
+    rc::Rc,
+};
 
 use gilvave_core::{
     dto::{messages::MessageView, servers::MemberView, users::friends::FriendView},
-    ids::MessageId,
+    ids::{MessageId, UserId},
 };
 
 use crate::{
     components::features::chat::chat_scroll::format_date_divider, utils::get_local_offset,
 };
 
+#[derive(Default)]
+pub(super) struct Avatars {
+    by_id: HashMap<UserId, Rc<str>>,
+    by_name: HashMap<String, Rc<str>>,
+}
+
+impl Avatars {
+    pub fn new(
+        members: &[MemberView],
+        friends: &[FriendView],
+        me: Option<UserId>,
+        username: &str,
+        avatar: &str,
+    ) -> Self {
+        let capacity = members.len() + friends.len() + 1;
+        let mut avatars = Self {
+            by_id: HashMap::with_capacity(capacity),
+            by_name: HashMap::with_capacity(capacity),
+        };
+        for member in members {
+            avatars.insert(Some(member.user_id), &member.username, &member.avatar);
+        }
+        for friend in friends {
+            avatars.insert(Some(friend.id), &friend.username, &friend.avatar);
+        }
+        avatars.insert(me, username, avatar);
+        avatars
+    }
+
+    fn insert(&mut self, id: Option<UserId>, name: &str, url: &str) {
+        if url.is_empty() {
+            return;
+        }
+        let url: Rc<str> = url.into();
+        if let Some(id) = id {
+            self.by_id.insert(id, Rc::clone(&url));
+        }
+        self.by_name.insert(name.to_owned(), url);
+    }
+
+    fn for_author(&self, msg: &MessageView) -> Option<Rc<str>> {
+        msg.author_id
+            .and_then(|id| self.by_id.get(&id))
+            .or_else(|| self.by_name.get(&msg.author_name))
+            .cloned()
+    }
+}
+
+// Sycamore clones every entry when diffing the list. Fetch the body only when mounting a row.
 #[derive(Clone, PartialEq)]
 pub struct EnrichedMessage {
-    pub message: MessageView,
-    pub avatar_url: String,
+    pub index: usize,
+    pub key: RowKey,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct RowKey {
+    pub id: MessageId,
+    revision: u64,
+    pub avatar_url: Option<Rc<str>>,
     pub is_first: bool,
     pub is_last: bool,
-    pub date_divider: Option<String>,
+    pub date_divider: Option<Rc<str>>,
     pub is_unread_divider: bool,
 }
 
-#[inline]
-pub fn hash_str(s: &str) -> u64 {
-    let mut hasher = std::hash::DefaultHasher::new();
-    std::hash::Hash::hash(s, &mut hasher);
-    std::hash::Hasher::finish(&hasher)
-}
-
-pub fn compute_enriched_messages(
+pub(super) fn compute_enriched_messages(
     msgs: &[MessageView],
-    members: &[MemberView],
-    friends: &[FriendView],
-    my_username: &str,
-    my_avatar: &str,
-    cur_unread_marker: Option<MessageId>,
+    avatars: &Avatars,
+    unread_marker: Option<MessageId>,
 ) -> Vec<EnrichedMessage> {
-    let len = msgs.len();
-    let local_offset = get_local_offset();
-    let mut local_dts: Vec<time::OffsetDateTime> = Vec::with_capacity(len);
-    for m in msgs.iter() {
-        local_dts.push(m.created_at.to_offset(local_offset));
-    }
-
-    let mut avatar_by_username =
-        std::collections::HashMap::with_capacity(members.len() + friends.len());
-    let mut avatar_by_id = std::collections::HashMap::with_capacity(members.len() + friends.len());
-    for mem in members.iter() {
-        if !mem.avatar.is_empty() {
-            avatar_by_username.insert(mem.username.as_str(), mem.avatar.as_str());
-            avatar_by_id.insert(mem.user_id, mem.avatar.as_str());
+    let offset = get_local_offset();
+    let mut rows: Vec<EnrichedMessage> = Vec::with_capacity(msgs.len());
+    let mut previous: Option<(&MessageView, time::Date)> = None;
+    for (index, msg) in msgs.iter().enumerate() {
+        let date = msg.created_at.to_offset(offset).date();
+        let new_day = previous.is_none_or(|(_, day)| day != date);
+        let is_first = new_day
+            || previous.is_none_or(|(prev, _)| {
+                prev.author_id != msg.author_id
+                    || prev.author_name != msg.author_name
+                    || msg.created_at - prev.created_at > time::Duration::minutes(5)
+            });
+        if let Some(last) = rows.last_mut() {
+            last.key.is_last = is_first;
         }
-    }
-    for f in friends.iter() {
-        if !f.avatar.is_empty() {
-            avatar_by_username.insert(f.username.as_str(), f.avatar.as_str());
-            avatar_by_id.insert(f.id, f.avatar.as_str());
-        }
-    }
-
-    msgs.iter()
-        .enumerate()
-        .map(|(i, m)| {
-            let m_local_dt = local_dts[i];
-            let m_date = m_local_dt.date();
-            let is_new_day = if i == 0 {
-                true
-            } else {
-                local_dts[i - 1].date() != m_date
-            };
-            let date_divider = if is_new_day {
-                Some(format_date_divider(m_date))
-            } else {
-                None
-            };
-
-            let is_first = if i == 0 {
-                true
-            } else {
-                let prev_dt = local_dts[i - 1];
-                let prev_m = &msgs[i - 1];
-                prev_m.author_name != m.author_name
-                    || (m.author_id.is_some() && prev_m.author_id != m.author_id)
-                    || prev_dt.date() != m_date
-                    || (m_local_dt - prev_dt) > time::Duration::minutes(5)
-            };
-
-            let is_last = if i + 1 == len {
-                true
-            } else {
-                let next_dt = local_dts[i + 1];
-                let next_m = &msgs[i + 1];
-                next_m.author_name != m.author_name
-                    || (m.author_id.is_some() && next_m.author_id != m.author_id)
-                    || next_dt.date() != m_date
-                    || (next_dt - m_local_dt) > time::Duration::minutes(5)
-            };
-
-            let avatar = if !my_avatar.is_empty() && m.author_name == my_username {
-                my_avatar.to_string()
-            } else if let Some(author_id) = m.author_id
-                && let Some(&av) = avatar_by_id.get(&author_id)
-            {
-                av.to_string()
-            } else if let Some(&av) = avatar_by_username.get(m.author_name.as_str()) {
-                av.to_string()
-            } else if m.author_name == my_username {
-                my_avatar.to_string()
-            } else {
-                String::new()
-            };
-
-            let is_unread_divider = if let Some(marker_id) = cur_unread_marker {
-                m.id == marker_id
-            } else {
-                false
-            };
-
-            EnrichedMessage {
-                message: m.clone(),
-                avatar_url: avatar,
+        let mut revision = DefaultHasher::new();
+        msg.hash(&mut revision);
+        rows.push(EnrichedMessage {
+            index,
+            key: RowKey {
+                id: msg.id,
+                revision: revision.finish(),
+                avatar_url: avatars.for_author(msg),
                 is_first,
-                is_last,
-                date_divider,
-                is_unread_divider,
-            }
-        })
-        .collect()
+                is_last: true,
+                date_divider: new_day.then(|| format_date_divider(date).into()),
+                is_unread_divider: unread_marker == Some(msg.id),
+            },
+        });
+        previous = Some((msg, date));
+    }
+    rows
 }

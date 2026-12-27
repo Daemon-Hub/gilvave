@@ -2,6 +2,9 @@
 @use '../../common/mixins' as *;
 
 .markdown-rendered-view {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
     color: $color-text-chat;
     font-size: $font-size-sm;
     line-height: 1.6;
@@ -92,7 +95,8 @@
         border: 1px solid $color-border;
         border-radius: $radius-sm;
         padding: 10px 12px;
-        overflow-x: auto;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
         margin: 0 0 0.85em 0;
         @include scrollbar(5px, $color-white-alpha-18);
 
@@ -109,6 +113,7 @@
     table {
         width: 100%;
         border-collapse: collapse;
+        table-layout: fixed;
         margin: 0 0 1em 0;
         font-size: $font-size-xs;
 

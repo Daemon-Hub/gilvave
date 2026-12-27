@@ -163,38 +163,36 @@ pub fn parse_s3_url(url: &str) -> Option<(&str, &str)> {
     path.split_once('/')
 }
 
-/// Извлечение ID файлов из текста
+/// Извлекает уникальные идентификаторы вложений из разметки и URL.
+#[must_use]
 pub fn extract_file_ids_from_text(text: &str) -> Vec<FileId> {
     let mut ids = Vec::new();
-
-    let mut remaining = text;
-    while let Some(pos) = remaining.find("file:") {
-        let after = &remaining[pos + 5..];
-        if after.len() >= 36 {
-            let candidate = &after[..36];
-            if let Ok(file_id) = candidate.parse::<FileId>()
-                && !ids.contains(&file_id)
-            {
-                ids.push(file_id);
-            }
+    for (pos, _) in text.match_indices("file") {
+        let suffix = &text[pos..];
+        if let Some(reference) = suffix
+            .strip_prefix("file:")
+            .or_else(|| suffix.strip_prefix("file_id:"))
+            && let Some(candidate) = reference.get(..36)
+            && let Ok(id) = candidate.parse::<FileId>()
+            && !ids.contains(&id)
+        {
+            ids.push(id);
         }
-        remaining = after;
     }
 
     for word in
         text.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | '<' | '>'))
     {
-        if let Some(filename) = word.rsplit('/').next() {
-            let stem = filename.split('.').next().unwrap_or(filename);
-            if stem.len() == 36
-                && let Ok(file_id) = stem.parse::<FileId>()
-                && !ids.contains(&file_id)
-            {
-                ids.push(file_id);
-            }
+        let path = word.split(['?', '#']).next().unwrap_or_default();
+        let filename = path.rsplit('/').next().unwrap_or_default();
+        let stem = filename.split('.').next().unwrap_or_default();
+        if stem.len() == 36
+            && let Ok(id) = stem.parse::<FileId>()
+            && !ids.contains(&id)
+        {
+            ids.push(id);
         }
     }
-
     ids
 }
 
@@ -514,6 +512,19 @@ mod tests {
         assert_eq!(get_file_extension("blob", "image/png"), "png");
         assert_eq!(get_file_extension("video", "video/mp4"), "mp4");
         assert_eq!(get_file_extension("doc", "application/pdf"), "pdf");
+    }
+
+    #[test]
+    fn extracts_attachment_references_in_unicode_text() {
+        let id = FileId::new();
+        let note = format!("file: {} позже [план](file_id:{id})", "🦀".repeat(10));
+        assert_eq!(extract_file_ids_from_text(&note), [id]);
+        let url = format!("![кадр](/files/{id}?preview=1)");
+        assert_eq!(extract_file_ids_from_text(&url), [id]);
+        assert_eq!(
+            extract_file_ids_from_text(&format!("{url} [план](file:{id})")),
+            [id]
+        );
     }
 
     #[test]

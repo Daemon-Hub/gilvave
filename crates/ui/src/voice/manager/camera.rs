@@ -221,7 +221,7 @@ impl VoiceManager {
             }
 
             *cam_quality_cell.borrow_mut() = cam_quality;
-            *cam_stream_cell.borrow_mut() = Some(stream.clone());
+            *cam_stream_cell.borrow_mut() = Some(Clone::clone(&stream));
             *cam_sender_cell.borrow_mut() = Some(sender);
 
             voice_ctx.is_camera_on.set(true);
@@ -367,7 +367,10 @@ impl VoiceManager {
             .map_err(|e| format!("Failed to replace camera track: {e:?}"))?;
         apply_video_sender_parameters(&sender, VoiceVideoTrackKind::Camera, target_quality).await;
 
-        if let Some(old_stream) = cam_stream_cell.borrow_mut().replace(new_stream.clone()) {
+        if let Some(old_stream) = cam_stream_cell
+            .borrow_mut()
+            .replace(Clone::clone(&new_stream))
+        {
             Self::stop_media_stream_tracks(&old_stream);
         }
         *cam_quality_cell.borrow_mut() = target_quality;

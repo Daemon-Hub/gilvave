@@ -151,3 +151,33 @@ fn test_count_typed_chars_with_attachments() {
     assert!(count_typed_chars(&disguised_text) > MAX_MESSAGE_CHARS);
     assert!(validate_message(&disguised_text).is_err());
 }
+
+#[test]
+fn typed_characters_match_chat_markup() {
+    for (text, visible) in [
+        ("Счёт 42 🙂", "Счёт 42 🙂"),
+        ("[фото.jpg](file_id:42)", "фото.jpg"),
+        ("ответ [план](blob:local) 🙂", "ответ план 🙂"),
+        ("![лого](https://example.org/a.png)", ""),
+        ("[см.](https://example.org/files/42)", "см."),
+        ("[сайт](https://example.org)", "[сайт](https://example.org)"),
+        ("![текст](черновик)", "![текст](черновик)"),
+        ("[черновик](file:1", "[черновик](file:1"),
+        ("[x] и ![y](/files/42)", "[x] и "),
+        ("data:image/png;base64,AA== текст", " текст"),
+        ("metadata: текст", "metadata: текст"),
+        ("[🖼️](file:1)[🦀](file:2)", "🖼️🦀"),
+    ] {
+        assert_eq!(count_typed_chars(text), visible.chars().count(), "{text:?}");
+    }
+}
+
+#[test]
+fn message_limits_apply_to_text_and_encoded_size() {
+    let text = "🙂".repeat(MAX_MESSAGE_CHARS);
+    assert!(validate_message(&text).is_ok());
+    assert!(validate_message(&format!("{text}x")).is_err());
+    let part = format!("![photo](data:image/jpeg;base64,{})", "A".repeat(45_000));
+    assert!(validate_message(&part.repeat(2)).is_ok());
+    assert!(validate_message(&part.repeat(3)).is_err());
+}

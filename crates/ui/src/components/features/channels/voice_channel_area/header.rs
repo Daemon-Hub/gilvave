@@ -16,7 +16,7 @@ where
 {
     view! {
         div(class="voice-header") {
-            button(r#type="button", class="chat-back-btn", on:click=on_back) {
+            button(r#type="button", class="chat-back-btn", aria-label="К списку каналов", on:click=on_back) {
                 svg(
                     xmlns="http://www.w3.org/2000/svg",
                     width="18",
@@ -40,15 +40,16 @@ where
                 }
 
                 span(
+                    role="status",
                     class=classes(vec![
                         "voice-header-badge".into(),
                         ("connected", is_connected.into()).into(),
                     ])
                 ) {
                     (if is_reconnecting.get() {
-                        "Переподключение • Голосовой канал"
+                        "Переподключение"
                     } else if is_connected.get() {
-                        "Подключено • Голосовой канал"
+                        "Подключено"
                     } else {
                         "Голосовой канал"
                     })

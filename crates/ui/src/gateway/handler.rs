@@ -1,5 +1,9 @@
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use std::sync::{Arc, LazyLock, Mutex};
+use gilvave_core::uuid::Uuid;
+use std::{
+    cell::RefCell,
+    sync::{Arc, LazyLock, Mutex},
+};
 
 use gilvave_core::{
     dto::{
@@ -13,8 +17,8 @@ use gilvave_core::{
     ids::{ChannelId, MessageId, ServerId, UserId},
 };
 
-#[derive(Clone, Debug)]
-pub enum GatewayEvent {
+#[derive(Debug)]
+pub enum ChatEvent {
     Connected,
     Disconnected,
     DirectChannelStatus {
@@ -30,8 +34,53 @@ pub enum GatewayEvent {
     ChannelMessagesCleared {
         channel_id: ChannelId,
     },
-    ChannelHistoryBefore(Vec<MessageView>),
-    ChannelHistoryAfter(Vec<MessageView>),
+    MessageAccepted {
+        channel_id: ChannelId,
+        client_id: MessageId,
+        message_id: MessageId,
+        created_at: time::OffsetDateTime,
+    },
+    MessageRejected {
+        channel_id: ChannelId,
+        client_id: MessageId,
+    },
+    HistoryPage {
+        channel_id: ChannelId,
+        request_id: Uuid,
+        messages: Vec<MessageView>,
+        has_more: bool,
+        has_newer: bool,
+    },
+    HistoryFailed {
+        channel_id: ChannelId,
+        request_id: Uuid,
+    },
+}
+
+// Only the active text channel or DM owns a feed. Move pages straight into that
+// receiver instead of cloning the entire history for every presence/voice listener.
+thread_local! {
+    static CHAT: RefCell<Option<UnboundedSender<ChatEvent>>> = const { RefCell::new(None) };
+}
+
+pub fn subscribe_chat_events() -> UnboundedReceiver<ChatEvent> {
+    let (tx, rx) = unbounded();
+    CHAT.set(Some(tx));
+    rx
+}
+
+fn dispatch_chat_event(event: ChatEvent) {
+    CHAT.with_borrow(|sender| {
+        if let Some(sender) = sender {
+            let _ = sender.unbounded_send(event);
+        }
+    });
+}
+
+#[derive(Clone, Debug)]
+pub enum GatewayEvent {
+    Connected,
+    Disconnected,
     ServerOnline {
         server_id: ServerId,
         online_users: Vec<UserId>,
@@ -107,6 +156,11 @@ pub fn subscribe_gateway_events() -> UnboundedReceiver<GatewayEvent> {
 }
 
 pub fn dispatch_gateway_event(event: GatewayEvent) {
+    match event {
+        GatewayEvent::Connected => dispatch_chat_event(ChatEvent::Connected),
+        GatewayEvent::Disconnected => dispatch_chat_event(ChatEvent::Disconnected),
+        _ => {}
+    }
     if let Ok(mut subs) = SUBSCRIBERS.lock() {
         subs.retain(|tx| tx.unbounded_send(event.clone()).is_ok());
     }
@@ -128,83 +182,90 @@ pub async fn handle(text: &str) {
                 web_sys::console::log_1(&"[WS] JoinSuccess received".into());
             }
             ServerRecieve::DirectChannelStatus { channel_id, exists } => {
-                web_sys::console::log_1(
-                    &format!("[WS] DirectChannelStatus: channel_id={channel_id}, exists={exists}")
-                        .into(),
-                );
-                dispatch_gateway_event(GatewayEvent::DirectChannelStatus { channel_id, exists });
+                dispatch_chat_event(ChatEvent::DirectChannelStatus { channel_id, exists });
+            }
+            ServerRecieve::MessageAccepted {
+                channel_id,
+                client_id,
+                message_id,
+                created_at,
+            } => {
+                dispatch_chat_event(ChatEvent::MessageAccepted {
+                    channel_id,
+                    client_id,
+                    message_id,
+                    created_at,
+                });
+            }
+            ServerRecieve::MessageRejected {
+                channel_id,
+                client_id,
+            } => {
+                dispatch_chat_event(ChatEvent::MessageRejected {
+                    channel_id,
+                    client_id,
+                });
             }
             ServerRecieve::MessageNew(message_view) => {
                 #[cfg(target_arch = "wasm32")]
-                {
-                    let mv_clone = message_view.clone();
-                    wasm_bindgen_futures::spawn_local(async move {
-                        crate::cache::CacheService::save_cached_message(mv_clone).await;
-                    });
+                if crate::utils::is_tauri() {
+                    crate::cache::CacheService::save_cached_message(message_view.clone());
                 }
-                dispatch_gateway_event(GatewayEvent::MessageNew(message_view));
+                dispatch_chat_event(ChatEvent::MessageNew(message_view));
             }
             ServerRecieve::MessageUpdate(message_view) => {
                 #[cfg(target_arch = "wasm32")]
-                {
-                    let upd_id = message_view.id;
-                    let upd_content = message_view.content.clone();
-                    let upd_edited = message_view.edited;
-                    wasm_bindgen_futures::spawn_local(async move {
-                        crate::cache::CacheService::update_cached_message(
-                            upd_id,
-                            upd_content,
-                            upd_edited,
-                        )
-                        .await;
-                    });
+                if crate::utils::is_tauri() {
+                    crate::cache::CacheService::save_cached_message(message_view.clone());
                 }
-                dispatch_gateway_event(GatewayEvent::MessageUpdate(message_view));
+                dispatch_chat_event(ChatEvent::MessageUpdate(message_view));
             }
             ServerRecieve::MessageDelete {
                 channel_id,
                 message_id,
             } => {
                 #[cfg(target_arch = "wasm32")]
-                {
-                    wasm_bindgen_futures::spawn_local(async move {
-                        crate::cache::CacheService::delete_cached_message(message_id).await;
-                    });
+                if crate::utils::is_tauri() {
+                    crate::cache::CacheService::delete_cached_message(message_id);
                 }
-                dispatch_gateway_event(GatewayEvent::MessageDelete {
+                dispatch_chat_event(ChatEvent::MessageDelete {
                     channel_id,
                     message_id,
                 });
             }
             ServerRecieve::ChannelMessagesCleared { channel_id } => {
                 #[cfg(target_arch = "wasm32")]
-                {
-                    wasm_bindgen_futures::spawn_local(async move {
-                        crate::cache::CacheService::clear_cached_messages(channel_id).await;
-                    });
+                if crate::utils::is_tauri() {
+                    crate::cache::CacheService::clear_cached_messages(channel_id);
                 }
-                dispatch_gateway_event(GatewayEvent::ChannelMessagesCleared { channel_id });
+                dispatch_chat_event(ChatEvent::ChannelMessagesCleared { channel_id });
             }
-            ServerRecieve::ChannelHistoryBefore(messages) => {
-                web_sys::console::log_1(
-                    &format!(
-                        "[WS] ChannelHistoryBefore received {} messages",
-                        messages.len()
-                    )
-                    .into(),
-                );
-                dispatch_gateway_event(GatewayEvent::ChannelHistoryBefore(messages));
+            ServerRecieve::ChannelHistoryPage {
+                channel_id,
+                request_id,
+                messages,
+                has_more,
+                has_newer,
+            } => {
+                dispatch_chat_event(ChatEvent::HistoryPage {
+                    channel_id,
+                    request_id,
+                    messages,
+                    has_more,
+                    has_newer,
+                });
             }
-            ServerRecieve::ChannelHistoryAfter(messages) => {
-                web_sys::console::log_1(
-                    &format!(
-                        "[WS] ChannelHistoryAfter received {} messages",
-                        messages.len()
-                    )
-                    .into(),
-                );
-                dispatch_gateway_event(GatewayEvent::ChannelHistoryAfter(messages));
+            ServerRecieve::ChannelHistoryFailed {
+                channel_id,
+                request_id,
+            } => {
+                dispatch_chat_event(ChatEvent::HistoryFailed {
+                    channel_id,
+                    request_id,
+                });
             }
+            // A legacy array cannot be attributed to a channel after switching or reconnecting.
+            ServerRecieve::ChannelHistoryBefore(_) | ServerRecieve::ChannelHistoryAfter(_) => {}
             ServerRecieve::ServerOnline {
                 server_id,
                 online_users,

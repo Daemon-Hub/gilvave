@@ -78,6 +78,9 @@ pub fn HomePanel() -> View {
         is_create_channel_open: create_signal(false),
         create_channel_type: create_signal(ChannelType::TEXT),
         is_profile_settings_open: create_signal(false),
+        settings_tab: create_signal(None),
+        show_logout_confirm: create_signal(false),
+        wrap_markdown: create_signal(crate::components::common::load_wrap_markdown()),
         selected_dm_name: create_signal(None),
         home_tab: create_signal(HomeTab::Chats),
         draft_message: create_signal(String::new()),
@@ -215,6 +218,7 @@ pub fn HomePanel() -> View {
         channel_participants: create_signal(std::collections::HashMap::new()),
         user_volumes: create_signal(std::collections::HashMap::new()),
         is_capture_picker_open: create_signal(false),
+        is_quality_menu_open: create_signal(false),
         capture_targets: create_signal(Vec::new()),
         screen_quality: create_signal(cached_screen_quality),
         camera_quality: create_signal(cached_camera_quality),
@@ -315,9 +319,14 @@ pub fn HomePanel() -> View {
         );
     };
 
-    setup_android_back_button(ui_modal_context, channel_context, create_server_context);
+    setup_android_back_button(
+        ui_modal_context,
+        channel_context,
+        create_server_context,
+        voice_context,
+    );
 
-    let (on_touch_start, on_touch_end) =
+    let (on_touch_start, on_touch_end, on_touch_cancel) =
         use_swipe_gestures(channel_context, ui_modal_context, server_context);
 
     view! {
@@ -331,6 +340,7 @@ pub fn HomePanel() -> View {
             on:contextmenu=on_context_menu,
             on:touchstart=on_touch_start,
             on:touchend=on_touch_end,
+            on:touchcancel=on_touch_cancel,
         ) {
             div(class="discord-sidebar") {
                 div(class="discord-sidebar-top") {

@@ -17,7 +17,41 @@ pub struct ForwardedFrom {
     pub message_id: Option<MessageId>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+/// Local delivery state. A missing acknowledgment is not evidence of rejection.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum Delivery {
+    #[default]
+    Confirmed,
+    Preparing,
+    AwaitingAck,
+    Unconfirmed,
+    Rejected,
+    PreparationFailed,
+}
+
+impl Delivery {
+    #[must_use]
+    pub const fn is_confirmed(&self) -> bool {
+        matches!(self, Self::Confirmed)
+    }
+
+    #[must_use]
+    pub const fn is_pending(self) -> bool {
+        matches!(self, Self::Preparing | Self::AwaitingAck)
+    }
+
+    #[must_use]
+    pub const fn is_failed(self) -> bool {
+        matches!(self, Self::Rejected | Self::PreparationFailed)
+    }
+
+    #[must_use]
+    pub const fn accepts_result(self) -> bool {
+        matches!(self, Self::AwaitingAck | Self::Unconfirmed)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Hash)]
 pub struct MessageView {
     pub id: MessageId,
     pub channel_id: ChannelId,
@@ -32,10 +66,8 @@ pub struct MessageView {
     pub forwarded_from: Option<serde_json::Value>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
-    #[serde(default)]
-    pub is_pending: bool,
-    #[serde(default)]
-    pub is_failed: bool,
+    #[serde(default, skip_serializing_if = "Delivery::is_confirmed")]
+    pub delivery: Delivery,
 }
 
 impl MessageView {

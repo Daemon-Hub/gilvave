@@ -75,10 +75,15 @@ pub(crate) fn build_message_menu(
                 reply_to_id: None,
                 forwarded_from: None,
                 created_at: time::OffsetDateTime::now_utc(),
-                is_pending: false,
-                is_failed: false,
+                delivery: Default::default(),
             })
     });
+
+    let local = target_msg
+        .as_ref()
+        .is_some_and(|m| !m.delivery.is_confirmed());
+    let pending = target_msg.as_ref().is_some_and(|m| m.delivery.is_pending());
+    let target_msg = target_msg.filter(|_| !local);
 
     // 1) Ответить (Reply)
     if let (Some(m_ctx), Some(target_msg)) = (modal_ctx, target_msg.clone()) {
@@ -370,7 +375,10 @@ pub(crate) fn build_message_menu(
     }
 
     // 8) Удалить (Delete) - only if author
-    if is_author && let (Some(m_id), Some(_ch_id)) = (parsed_msg_id, parsed_channel_id) {
+    if is_author
+        && !pending
+        && let (Some(m_id), Some(ch_id)) = (parsed_msg_id, parsed_channel_id)
+    {
         let c_ctx_opt = channel_ctx.copied();
         items.push(ContextMenuItem {
             label: "Удалить".to_string(),
@@ -379,12 +387,11 @@ pub(crate) fn build_message_menu(
             danger: true,
             separator_above: !items.is_empty(),
             on_click: Rc::new(move || {
-                if let Some(c_ctx) = c_ctx_opt {
-                    c_ctx.messages.update(|list| list.retain(|m| m.id != m_id));
-                }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    let ch_id = _ch_id;
+                if local {
+                    if let Some(c_ctx) = c_ctx_opt {
+                        c_ctx.messages.update(|list| list.retain(|m| m.id != m_id));
+                    }
+                } else {
                     wasm_bindgen_futures::spawn_local(async move {
                         let _ =
                             crate::gateway::service::WsService::message_delete(ch_id, m_id).await;

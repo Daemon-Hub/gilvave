@@ -77,7 +77,12 @@ where
     let screen_stage_ref = create_node_ref();
     let quality_popover_ref = create_node_ref();
 
-    let is_codec_menu_open = create_signal(false);
+    let is_codec_menu_open = voice_ctx.is_quality_menu_open;
+    on_cleanup(move || {
+        if is_codec_menu_open.is_alive() {
+            is_codec_menu_open.set_silent(false);
+        }
+    });
     let settings_tab = create_signal(VoiceVideoTrackKind::Screen);
     let can_screen_share =
         crate::utils::is_tauri() || crate::voice::native_bridge::supports_web_display_media();
@@ -283,11 +288,12 @@ where
         }
     });
 
-    let grid_class = create_memo(move || match all_participants.with(|p| p.len()) {
+    let grid_class = create_selector(move || match all_participants.with(|p| p.len()) {
         0 | 1 => "voice-participants-stage grid-1",
         2 => "voice-participants-stage grid-2",
         3 => "voice-participants-stage grid-3",
         4 => "voice-participants-stage grid-4",
+        5 | 6 => "voice-participants-stage grid-multi grid-5-6",
         _ => "voice-participants-stage grid-multi",
     });
 
@@ -465,13 +471,9 @@ where
                                         div(class="screen-share-info") {
                                             ScreenShareIcon()
                                             (move || {
-                                                if let Some((sharer_id, _, _, is_local)) =
+                                                if let Some((sharer_id, sharer_name, _, is_local)) =
                                                     screen_sharer.get_clone()
                                                 {
-                                                    let sharer_name = screen_sharer
-                                                        .get_clone()
-                                                        .map(|(_, name, _, _)| name)
-                                                        .unwrap_or_default();
                                                     let quality_opt = active_screen_quality.get();
                                                     view! {
                                                         span(class="sharer-name") { (format!("{sharer_name} транслирует экран")) }
@@ -512,7 +514,7 @@ where
                                                         (move || {
                                                             if active_screen_sharers.with(|s| s.len() > 1) {
                                                                 view! {
-                                                                    div(class="screen-sharer-tabs", role="tablist", aria-label="Активные трансляции") {
+                                                                    div(class="screen-sharer-tabs", role="group", aria-label="Активные трансляции", data-no-swipe="") {
                                                                         (View::from(
                                                                             active_screen_sharers
                                                                                 .get_clone()
@@ -524,9 +526,12 @@ where
                                                                                     } else {
                                                                                         name
                                                                                     };
+                                                                                    let tab_title = tab_label.clone();
                                                                                     view! {
                                                                                         button(
                                                                                             r#type="button",
+                                                                                            title=tab_title,
+                                                                                            aria-pressed=if is_active { "true" } else { "false" },
                                                                                             class=classes(vec![
                                                                                                 "screen-sharer-tab".into(),
                                                                                                 ("active", is_active.into()).into(),
@@ -593,7 +598,7 @@ where
 
                                 (if !voice_ctx.is_focus_mode.get() {
                                     view! {
-                                        div(class="voice-filmstrip-strip") {
+                                        div(class="voice-filmstrip-strip", data-no-swipe="") {
                                             Keyed(
                                                 list=all_participants,
                                                 view=|p| view! {
@@ -626,7 +631,7 @@ where
 
                                 (if has_remaining.get() {
                                     view! {
-                                        div(class="voice-filmstrip-strip") {
+                                        div(class="voice-filmstrip-strip", data-no-swipe="") {
                                             Keyed(
                                                 list=remaining_participants,
                                                 view=|p| view! {
@@ -676,6 +681,7 @@ where
                     ]),
                     on:click=on_toggle_mic,
                     title=move || if user_profile.is_muted.get() { "Включить микрофон" } else { "Выключить микрофон" },
+                    aria-label=move || if user_profile.is_muted.get() { "Включить микрофон" } else { "Выключить микрофон" },
                 ) {
                     (if user_profile.is_muted.get() {
                         view! { MicOffIcon() }
@@ -699,6 +705,7 @@ where
                     ]),
                     on:click=on_toggle_deafen,
                     title=move || if user_profile.is_deafened.get() { "Включить звук" } else { "Выключить звук" },
+                    aria-label=move || if user_profile.is_deafened.get() { "Включить звук" } else { "Выключить звук" },
                 ) {
                     (if user_profile.is_deafened.get() {
                         view! { HeadphonesOffIcon() }
@@ -723,6 +730,7 @@ where
                     ]),
                     on:click=on_toggle_camera,
                     title=move || if voice_ctx.is_camera_on.get() { "Выключить камеру" } else { "Включить камеру" },
+                    aria-label=move || if voice_ctx.is_camera_on.get() { "Выключить камеру" } else { "Включить камеру" },
                 ) {
                     (if voice_ctx.is_camera_on.get() {
                         view! { VideoIcon() }
@@ -765,6 +773,7 @@ where
                             ]),
                             on:click=on_toggle_screen,
                             on:contextmenu=open_stream_context_menu,
+                            aria-label=move || if voice_ctx.is_screen_sharing.get() { "Остановить демонстрацию" } else { "Демонстрация экрана" },
                             title=move || if voice_ctx.is_screen_sharing.get() {
                                 "Остановить демонстрацию (ПКМ: звук системы)"
                             } else {
@@ -799,6 +808,9 @@ where
                         ]),
                         on:click=toggle_codec_menu,
                         title="Настроить разрешение и частоту кадров",
+                        aria-label="Качество видео",
+                        aria-haspopup="dialog",
+                        aria-expanded=move || if is_codec_menu_open.get() { "true" } else { "false" },
                     ) {
                         GearIcon()
                         span {
@@ -1004,7 +1016,7 @@ where
 
                         view! {
                             div(
-                                class="voice-codec-popover",
+                                class="voice-codec-popover", data-no-swipe="",
                                 role="dialog",
                                 aria-label="Настройки разрешения и частоты кадров",
                             ) {
@@ -1055,6 +1067,7 @@ where
                     class="voice-control-btn disconnect-btn",
                     on:click=on_disconnect,
                     title="Покинуть голосовой канал",
+                    aria-label="Покинуть голосовой канал",
                 ) {
                     PhoneOffIcon()
                     span { "Отключиться" }

@@ -2,7 +2,7 @@
 
 use sycamore::prelude::*;
 
-use super::enriched::{EnrichedMessage, hash_str};
+use super::enriched::EnrichedMessage;
 use super::header::WelcomeMessage;
 use crate::components::features::chat::message_item::MessageItem;
 
@@ -11,6 +11,7 @@ pub fn MessagesFeed<F>(
     channel_name: ReadSignal<String>,
     enriched_messages: ReadSignal<Vec<EnrichedMessage>>,
     container: NodeRef,
+    at_start: ReadSignal<bool>,
     on_scroll: F,
 ) -> View
 where
@@ -18,7 +19,7 @@ where
 {
     let channel_context = use_context::<crate::components::common::ChannelContext>();
 
-    let is_uncreated_direct = create_memo(move || {
+    let is_uncreated_direct = create_selector(move || {
         let is_dm = channel_name.with(|n| n.starts_with('@'));
         let is_uncreated = channel_context.is_direct_exists.get() == Some(false);
         let has_no_msgs = enriched_messages.with(|m| m.is_empty());
@@ -51,28 +52,20 @@ where
                 }
             } else {
                 view! {
-                    WelcomeMessage(channel_name=channel_name)
+                    (if at_start.get() { view! { WelcomeMessage(channel_name=channel_name) } } else { view! {} })
 
                     Keyed(
                         list=enriched_messages,
-                        key=|em| (
-                            em.message.id,
-                            hash_str(&em.message.content),
-                            em.message.edited,
-                            em.message.is_pending,
-                            em.message.is_failed,
-                            em.message.reply_to_id,
-                            em.is_first,
-                            em.is_last,
-                            em.date_divider.as_deref().map(hash_str),
-                            em.is_unread_divider,
-                            hash_str(&em.avatar_url),
-                        ),
-                        view=|em| {
+                        key=|em| em.key.clone(),
+                        view=move |row| {
+                            let em = row.key;
+                            let Some(message) = channel_context.messages.with_untracked(|msgs| {
+                                msgs.get(row.index).filter(|msg| msg.id == em.id).cloned()
+                            }) else { return view! {}; };
                             let date_view = if let Some(date_str) = em.date_divider {
                                 view! {
                                     div(class="chat-date-divider") {
-                                        span(class="date-badge") { (date_str) }
+                                        span(class="date-badge") { (date_str.to_string()) }
                                     }
                                 }
                             } else {
@@ -83,7 +76,7 @@ where
                                 view! {
                                     div(
                                         class="chat-unread-divider",
-                                        data-unread-marker=em.message.id.to_string(),
+                                        data-unread-marker=em.id.to_string(),
                                     ) {
                                         span(class="unread-badge") { "Непрочитанные сообщения" }
                                     }
@@ -96,8 +89,8 @@ where
                                 (date_view)
                                 (unread_view)
                                 MessageItem(
-                                    message_view=em.message,
-                                    avatar_url=em.avatar_url,
+                                    message_view=message,
+                                    avatar_url=em.avatar_url.as_deref().unwrap_or_default().to_owned(),
                                     is_first_in_group=em.is_first,
                                     is_last_in_group=em.is_last,
                                 )

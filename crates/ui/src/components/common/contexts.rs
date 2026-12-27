@@ -48,6 +48,7 @@ pub struct VoiceContext {
     pub channel_participants: Signal<HashMap<ChannelId, Vec<VoiceParticipantView>>>,
     pub user_volumes: Signal<HashMap<UserId, f64>>,
     pub is_capture_picker_open: Signal<bool>,
+    pub is_quality_menu_open: Signal<bool>,
     pub capture_targets: Signal<Vec<CaptureTargetInfo>>,
     pub screen_quality: Signal<VideoStreamQuality>,
     pub camera_quality: Signal<VideoStreamQuality>,
@@ -150,6 +151,38 @@ pub enum HomeTab {
     Dashboard,
 }
 
+impl UserProfileContext {
+    pub fn apply_profile(self, user: &gilvave_core::dto::users::profile::UserView) {
+        if let Some(storage) = web_sys::window()
+            .and_then(|w| w.local_storage().ok())
+            .flatten()
+        {
+            let _ = storage.set_item("gilvave_cached_user_id", &user.id.to_string());
+            let _ = storage.set_item("gilvave_cached_username", &user.username);
+            let _ = storage.set_item("gilvave_cached_avatar", user.avatar());
+            let _ = storage.set_item("gilvave_cached_banner", user.banner());
+            let _ = storage.set_item("gilvave_cached_bio", user.bio());
+        }
+        batch(|| {
+            self.user_id.set(Some(user.id));
+            self.username.set(user.username.clone());
+            self.avatar.set(user.avatar().to_owned());
+            self.banner.set(user.banner().to_owned());
+            self.bio.set(user.bio().to_owned());
+        });
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    Profile,
+    Appearance,
+    System,
+    Network,
+    Security,
+    Sessions,
+}
+
 use super::emoji::EmojiPack;
 use super::theme::{AppTheme, CustomTheme};
 
@@ -159,6 +192,9 @@ pub struct UiModalContext {
     pub is_create_channel_open: Signal<bool>,
     pub create_channel_type: Signal<ChannelType>,
     pub is_profile_settings_open: Signal<bool>,
+    pub settings_tab: Signal<Option<SettingsTab>>,
+    pub show_logout_confirm: Signal<bool>,
+    pub wrap_markdown: Signal<bool>,
     pub selected_dm_name: Signal<Option<String>>,
     pub home_tab: Signal<HomeTab>,
     pub draft_message: Signal<String>,

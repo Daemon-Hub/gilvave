@@ -78,6 +78,10 @@
 
 // ─── Отображение цитаты ответа над сообщением ──────────────────────────────
 .message-reply-preview-bar {
+    border: 0;
+    background: transparent;
+    width: fit-content;
+    font: inherit;
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -127,6 +131,11 @@
     }
 
     .reply-author-tag {
+        min-width: 0;
+        max-width: 48%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
         font-size: 11.5px;
         font-weight: 600;
         color: $color-primary-light;

@@ -1,0 +1,182 @@
+@use '../../common/variables' as *;
+@use '../../common/mixins' as *;
+
+@include respond-to(md) {
+    .voice-connected-room {
+        border: 0;
+        border-radius: 0;
+        min-height: 0;
+        --voice-avatar-size: clamp(44px, 13vmin, 72px);
+
+        .voice-stage-viewport {
+            padding: 6px;
+            overscroll-behavior: contain;
+        }
+
+        .voice-participants-stage {
+            gap: 6px;
+            grid-auto-rows: minmax(156px, 1fr);
+            align-content: stretch;
+
+            &.grid-1, &.grid-2 { grid-template-columns: minmax(0, 1fr); }
+            &.grid-3, &.grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            @media (orientation: portrait) {
+                &.grid-3 > :last-child { grid-column: 1 / -1; }
+            }
+            &.grid-multi { grid-template-columns: repeat(auto-fit, minmax(min(100%, 146px), 1fr)); }
+            &.grid-1, &.grid-2 { --voice-avatar-size: clamp(52px, 19vmin, 88px); }
+
+            .voice-participant-card {
+                aspect-ratio: auto;
+                max-height: none;
+                min-width: 0;
+                padding: 8px;
+                border-radius: $radius-lg;
+            }
+        }
+
+        .voice-participant-card {
+            .participant-meta { gap: 4px; }
+            .participant-meta .participant-name-row .participant-username { font-size: $font-size-sm; }
+            .participant-avatar-wrapper { margin-bottom: 8px; }
+            .participant-meta .participant-status-badges { gap: 3px; }
+            .tile-actions-overlay {
+                top: 2px;
+                right: 2px;
+                gap: 2px;
+                opacity: 1;
+                pointer-events: auto;
+
+                .tile-action-btn { width: 44px; height: 44px; }
+            }
+            &.filmstrip-card .tile-actions-overlay { display: none; }
+        }
+
+        .voice-theater-layout, .voice-spotlight-layout {
+            gap: 6px;
+            min-width: 0;
+            flex: none;
+            min-height: 280px;
+        }
+
+        .voice-theater-layout .voice-screen-share-stage {
+            min-width: 0;
+            border-radius: $radius-lg;
+
+            .screen-share-header {
+                flex: none;
+                gap: 4px 8px;
+                padding: 4px 6px;
+                max-height: 50%;
+                overflow-y: auto;
+
+                .screen-share-info {
+                    gap: 6px;
+                    flex: 1 1 180px;
+                    flex-wrap: nowrap;
+                    .live-badge { display: none; }
+                    .stream-quality-badge.interactive { min-height: 44px; }
+                    &:has(.screen-sharer-tabs) .sharer-name { display: none; }
+                    .screen-sharer-tabs {
+                        flex: 1;
+                        min-width: 0;
+                        flex-wrap: nowrap;
+                        overflow-x: auto;
+                        overscroll-behavior-x: contain;
+                        .screen-sharer-tab {
+                            flex: 1 0 auto;
+                            min-height: 44px;
+                            min-width: 44px;
+                            max-width: calc(60% - 4px);
+                            white-space: nowrap;
+                            overflow: hidden;
+                            text-overflow: ellipsis;
+                        }
+                    }
+                }
+
+                .screen-share-actions {
+                    gap: 4px;
+                    flex-wrap: nowrap;
+                    max-width: 100%;
+                    .theater-action-btn { padding: 4px 8px; min-width: 44px; min-height: 44px; justify-content: center; }
+                    .screen-volume-control {
+                        min-width: 0;
+                        gap: 4px;
+                        padding: 0 6px 0 0;
+                        .screen-volume-btn { min-width: 44px; min-height: 44px; }
+                        .screen-volume-slider { min-width: 0; width: clamp(44px, 16vw, 90px); height: 30px; }
+                    }
+                }
+            }
+        }
+
+        .voice-filmstrip-strip {
+            height: 94px;
+            min-height: 94px;
+            padding: 4px;
+            gap: 6px;
+            overscroll-behavior: contain;
+
+            .voice-participant-card.filmstrip-card {
+                width: 164px;
+                min-width: 0;
+                height: 80px;
+                gap: 6px;
+                padding: 6px;
+                border-radius: $radius-md;
+            }
+        }
+
+        @media (orientation: landscape) {
+            .voice-participants-stage {
+                grid-auto-rows: minmax(88px, 1fr);
+                @media (max-height: 350px) {
+                    --voice-avatar-size: 36px;
+                    .voice-participant-card { padding-block: 4px; }
+                    .voice-participant-card .participant-avatar-wrapper { margin-bottom: 4px; }
+                }
+                &.grid-multi { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+                @media (max-width: 620px) {
+                    &.grid-multi { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+                }
+                &.grid-5-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+                &.grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+                &.grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+                &.grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+                .voice-participant-card .participant-meta { gap: 4px; flex-wrap: nowrap; }
+                .participant-name-row { min-width: 0; }
+                .participant-status-badges { flex-shrink: 0; }
+            }
+
+            .voice-theater-layout, .voice-spotlight-layout {
+                flex-direction: row;
+                min-height: 168px;
+                align-items: stretch;
+            }
+            .voice-spotlight-layout .voice-spotlight-stage {
+                min-width: 0;
+                height: 100%;
+                .voice-participant-card.spotlight { aspect-ratio: auto; }
+            }
+            .voice-filmstrip-strip {
+                flex-direction: column;
+                width: clamp(140px, 22vw, 186px);
+                height: 100%;
+                overflow-x: hidden;
+                overflow-y: auto;
+                .voice-participant-card.filmstrip-card {
+                    width: 100%;
+                    .participant-name-row { gap: 3px; }
+                    .participant-avatar-wrapper,
+                    .participant-avatar-wrapper :is(.participant-avatar-img, .participant-avatar-placeholder) {
+                        width: 36px;
+                        min-width: 36px;
+                        height: 36px;
+                        min-height: 36px;
+                    }
+                }
+            }
+        }
+    }
+}

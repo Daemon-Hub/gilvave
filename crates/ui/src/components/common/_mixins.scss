@@ -2,13 +2,16 @@
 
 // ─── Respond-to: вспомогательный миксин медиа-запросов ───────────────────────
 // Использование: @include respond-to(sm) { ... }  → max-width: 480px
-//                @include respond-to(md) { ... }  → max-width: 768px
+//                @include respond-to(md) { ... }  → узкие экраны и телефоны в альбомной ориентации
 //                @include respond-to(lg) { ... }  → max-width: 1024px
 @mixin respond-to($bp) {
     @if $bp == sm {
         @media (max-width: #{$breakpoint-sm}) { @content; }
     } @else if $bp == md {
-        @media (max-width: #{$breakpoint-md}) { @content; }
+        @media (max-width: #{$breakpoint-md}),
+               (orientation: landscape) and (max-height: 560px) and (pointer: coarse) {
+            @content;
+        }
     } @else if $bp == lg {
         @media (max-width: #{$breakpoint-lg}) { @content; }
     } @else {

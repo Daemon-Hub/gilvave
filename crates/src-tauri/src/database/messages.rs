@@ -2,11 +2,14 @@
 
 use super::{datetime_to_ns, format_rfc3339_utc, parse_uuid_col};
 use gilvave_core::{
-    dto::messages::MessageView,
+    dto::{
+        command::CachedHistory,
+        messages::{Delivery, MessageView},
+    },
     ids::{ChannelId, MessageId},
     uuid::Uuid,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Statement, params};
 use std::collections::HashSet;
 use time::format_description::well_known::Rfc3339;
 
@@ -64,8 +67,11 @@ pub(crate) fn row_to_message_view(row: &rusqlite::Row<'_>) -> rusqlite::Result<M
         reply_to_id,
         forwarded_from,
         created_at,
-        is_pending: pending_num != 0,
-        is_failed: false,
+        delivery: if pending_num != 0 {
+            Delivery::AwaitingAck
+        } else {
+            Delivery::Confirmed
+        },
     })
 }
 
@@ -73,39 +79,59 @@ pub fn get_cached_messages(
     conn: &Connection,
     channel_id: ChannelId,
     limit: usize,
-    before: Option<MessageId>,
+    position: CachedHistory,
 ) -> rusqlite::Result<Vec<MessageView>> {
     let ch_str = channel_id.to_string();
     let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
 
-    let mut messages = if let Some(before_id) = before {
+    let mut messages = if let CachedHistory::Before(anchor) | CachedHistory::Around(anchor) =
+        position
+    {
+        let anchor_id = anchor.to_string();
         let anchor_ns: Option<i64> = conn
-            .query_row(
-                "SELECT created_at_ns FROM messages WHERE id = ?1 AND channel_id = ?2 LIMIT 1",
-                params![before_id.to_string(), ch_str],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT created_at_ns FROM messages WHERE id = ?1 AND channel_id = ?2")?
+            .query_row(params![anchor_id, ch_str], |row| row.get(0))
             .optional()?;
 
-        let Some(before_ns) = anchor_ns else {
+        let Some(anchor_ns) = anchor_ns else {
             return Ok(Vec::new());
         };
 
-        let mut stmt = conn.prepare(
+        let older_limit = match position {
+            CachedHistory::Around(_) => limit_i64 / 2,
+            _ => limit_i64,
+        };
+        let mut stmt = conn.prepare_cached(
             "SELECT id, channel_id, author_id, author_name, content, edited, reply_to_id, forwarded_from, created_at, is_pending, created_at_ns
              FROM messages
              WHERE channel_id = ?1
-               AND (created_at_ns < ?2 OR (created_at_ns = ?2 AND id < ?3))
+               AND (created_at_ns, id) < (?2, ?3)
              ORDER BY created_at_ns DESC, id DESC
              LIMIT ?4",
         )?;
         let rows = stmt.query_map(
-            params![ch_str, before_ns, before_id.to_string(), limit_i64],
+            params![ch_str, anchor_ns, anchor_id, older_limit],
             row_to_message_view,
         )?;
-        collect_valid_messages(rows)
+        let mut older = valid_messages(rows).collect::<Vec<_>>();
+        if matches!(position, CachedHistory::Around(_)) {
+            older.reverse();
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, channel_id, author_id, author_name, content, edited, reply_to_id, forwarded_from, created_at, is_pending, created_at_ns
+                 FROM messages
+                 WHERE channel_id = ?1 AND (created_at_ns, id) >= (?2, ?3)
+                 ORDER BY created_at_ns ASC, id ASC LIMIT ?4",
+            )?;
+            let rows = stmt.query_map(
+                params![ch_str, anchor_ns, anchor_id, limit_i64 - older_limit],
+                row_to_message_view,
+            )?;
+            older.extend(valid_messages(rows));
+            return Ok(older);
+        }
+        older
     } else {
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, channel_id, author_id, author_name, content, edited, reply_to_id, forwarded_from, created_at, is_pending, created_at_ns
              FROM messages
              WHERE channel_id = ?1
@@ -113,63 +139,80 @@ pub fn get_cached_messages(
              LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![ch_str, limit_i64], row_to_message_view)?;
-        collect_valid_messages(rows)
+        valid_messages(rows).collect::<Vec<_>>()
     };
 
     messages.reverse();
     Ok(messages)
 }
 
-fn collect_valid_messages<I>(rows: I) -> Vec<MessageView>
+fn valid_messages<I>(rows: I) -> impl Iterator<Item = MessageView>
 where
     I: Iterator<Item = rusqlite::Result<MessageView>>,
 {
-    let mut out = Vec::new();
-    for res in rows {
-        match res {
-            Ok(msg) => out.push(msg),
-            Err(err) => tracing::warn!(?err, "Skipping corrupted cached message row"),
+    rows.filter_map(|res| match res {
+        Ok(msg) => Some(msg),
+        Err(err) => {
+            tracing::warn!(?err, "Skipping corrupted cached message row");
+            None
         }
-    }
-    out
+    })
+}
+
+const UPSERT_MESSAGE: &str = "
+    INSERT INTO messages (id, channel_id, author_id, author_name, content, edited, reply_to_id,
+                          forwarded_from, created_at, is_pending, created_at_ns)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+    ON CONFLICT(id) DO UPDATE SET
+        author_id = excluded.author_id,
+        author_name = excluded.author_name,
+        content = excluded.content,
+        edited = excluded.edited,
+        reply_to_id = excluded.reply_to_id,
+        forwarded_from = excluded.forwarded_from,
+        created_at = excluded.created_at,
+        is_pending = excluded.is_pending,
+        created_at_ns = excluded.created_at_ns";
+
+fn upsert_message(
+    stmt: &mut Statement<'_>,
+    channel: &str,
+    message: &MessageView,
+) -> rusqlite::Result<()> {
+    let mut id_buf = Uuid::encode_buffer();
+    let mut author_buf = Uuid::encode_buffer();
+    let mut reply_buf = Uuid::encode_buffer();
+    let author = message
+        .author_id
+        .map(|id| id.0.as_hyphenated().encode_lower(&mut author_buf));
+    let reply = message
+        .reply_to_id
+        .map(|id| id.0.as_hyphenated().encode_lower(&mut reply_buf));
+    let forwarded = message
+        .forwarded_from
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
+    stmt.execute(params![
+        &*message.id.0.as_hyphenated().encode_lower(&mut id_buf),
+        channel,
+        author.as_deref(),
+        message.author_name,
+        message.content,
+        message.edited,
+        reply.as_deref(),
+        forwarded,
+        format_rfc3339_utc(message.created_at)?,
+        message.delivery.is_pending(),
+        datetime_to_ns(message.created_at),
+    ])?;
+    Ok(())
 }
 
 pub fn save_cached_message(conn: &Connection, message: &MessageView) -> rusqlite::Result<()> {
-    let author_str = message.author_id.map(|a| a.to_string());
-    let reply_str = message.reply_to_id.map(|r| r.to_string());
-    let forwarded_str = message
-        .forwarded_from
-        .as_ref()
-        .and_then(|v| serde_json::to_string(v).ok());
-    let created_str = format_rfc3339_utc(message.created_at)?;
-    let created_ns = datetime_to_ns(message.created_at);
-
-    conn.execute(
-        "INSERT INTO messages (id, channel_id, author_id, author_name, content, edited, reply_to_id, forwarded_from, created_at, is_pending, created_at_ns)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-         ON CONFLICT(id) DO UPDATE SET
-             content = excluded.content,
-             edited = excluded.edited,
-             reply_to_id = excluded.reply_to_id,
-             forwarded_from = excluded.forwarded_from,
-             is_pending = excluded.is_pending,
-             created_at_ns = excluded.created_at_ns;",
-        params![
-            message.id.to_string(),
-            message.channel_id.to_string(),
-            author_str,
-            message.author_name,
-            message.content,
-            i64::from(message.edited),
-            reply_str,
-            forwarded_str,
-            created_str,
-            i64::from(message.is_pending),
-            created_ns,
-        ],
-    )?;
-
-    Ok(())
+    let mut stmt = conn.prepare_cached(UPSERT_MESSAGE)?;
+    upsert_message(&mut stmt, &message.channel_id.to_string(), message)
 }
 
 pub fn update_cached_message(
@@ -209,86 +252,67 @@ pub fn sync_cached_messages(
     channel_id: ChannelId,
     messages: &[MessageView],
 ) -> rusqlite::Result<()> {
-    if messages.is_empty() {
+    let Some(first) = messages.first() else {
         return Ok(());
-    }
-
-    let mut min_ns = i64::MAX;
-    let mut max_ns = i64::MIN;
-    let mut prepared_records = Vec::with_capacity(messages.len());
-    let mut server_id_set = HashSet::with_capacity(messages.len());
-
-    for msg in messages {
-        let ns = datetime_to_ns(msg.created_at);
-        min_ns = min_ns.min(ns);
-        max_ns = max_ns.max(ns);
-
-        let author_str = msg.author_id.map(|a| a.to_string());
-        let reply_str = msg.reply_to_id.map(|r| r.to_string());
-        let forwarded_str = msg
-            .forwarded_from
-            .as_ref()
-            .and_then(|v| serde_json::to_string(v).ok());
-        let created_str = format_rfc3339_utc(msg.created_at)?;
-
-        server_id_set.insert(msg.id);
-        prepared_records.push((
-            msg.id.to_string(),
-            msg.channel_id.to_string(),
-            author_str,
-            &msg.author_name,
-            &msg.content,
-            i64::from(msg.edited),
-            reply_str,
-            forwarded_str,
-            created_str,
-            i64::from(msg.is_pending),
-            ns,
-        ));
-    }
-
-    let tx = conn.transaction()?;
-
-    for rec in prepared_records {
-        tx.execute(
-            "INSERT INTO messages (id, channel_id, author_id, author_name, content, edited, reply_to_id, forwarded_from, created_at, is_pending, created_at_ns)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-             ON CONFLICT(id) DO UPDATE SET
-                 content = excluded.content,
-                 edited = excluded.edited,
-                 reply_to_id = excluded.reply_to_id,
-                 forwarded_from = excluded.forwarded_from,
-                 is_pending = excluded.is_pending,
-                 created_at_ns = excluded.created_at_ns;",
-            params![
-                rec.0, rec.1, rec.2, rec.3, rec.4, rec.5, rec.6, rec.7, rec.8, rec.9, rec.10,
-            ],
-        )?;
-    }
-
-    let existing_ids: Vec<String> = {
-        let mut stmt = tx.prepare(
-            "SELECT id FROM messages WHERE channel_id = ?1 AND created_at_ns >= ?2 AND created_at_ns <= ?3 AND is_pending = 0",
-        )?;
-        let rows = stmt.query_map(params![channel_id.to_string(), min_ns, max_ns], |r| {
-            r.get(0)
-        })?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
+    let mut lower = (datetime_to_ns(first.created_at), first.id.0);
+    let mut upper = lower;
+    let mut page_ids = HashSet::with_capacity(messages.len());
+    for message in messages {
+        if message.channel_id != channel_id {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "history page mixes channels",
+                ),
+            )));
+        }
+        let key = (datetime_to_ns(message.created_at), message.id.0);
+        lower = lower.min(key);
+        upper = upper.max(key);
+        page_ids.insert(message.id.0);
+    }
 
-    for old_id_str in existing_ids {
-        match Uuid::parse_str(&old_id_str) {
-            Ok(uuid) if !server_id_set.contains(&MessageId(uuid)) => {
-                tx.execute("DELETE FROM messages WHERE id = ?1", params![old_id_str])?;
-            }
-            Ok(_) => {}
-            Err(err) => {
-                tracing::warn!(%old_id_str, ?err, "Removing cached message with invalid UUID");
-                tx.execute("DELETE FROM messages WHERE id = ?1", params![old_id_str])?;
+    let channel = channel_id.to_string();
+    let tx = conn.transaction()?;
+    // A page can split a run of messages with the same timestamp.
+    let mut stale_ids = Vec::new();
+    {
+        let mut stmt = tx.prepare_cached(
+            "SELECT id FROM messages WHERE channel_id = ?1 AND is_pending = 0
+             AND (created_at_ns, id) BETWEEN (?2, ?3) AND (?4, ?5)",
+        )?;
+        let mut rows = stmt.query(params![
+            channel,
+            lower.0,
+            lower.1.to_string(),
+            upper.0,
+            upper.1.to_string()
+        ])?;
+        while let Some(row) = rows.next()? {
+            let id = row.get_ref(0)?.as_str().map_err(|err| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Text,
+                    Box::new(err),
+                )
+            })?;
+            if !Uuid::parse_str(id).is_ok_and(|uuid| page_ids.contains(&uuid)) {
+                stale_ids.push(id.to_owned());
             }
         }
     }
-
-    tx.commit()?;
-    Ok(())
+    if !stale_ids.is_empty() {
+        let mut delete = tx.prepare_cached("DELETE FROM messages WHERE id = ?1")?;
+        for id in stale_ids {
+            delete.execute([id])?;
+        }
+    }
+    {
+        let mut stmt = tx.prepare_cached(UPSERT_MESSAGE)?;
+        for message in messages {
+            upsert_message(&mut stmt, &channel, message)?;
+        }
+    }
+    tx.commit()
 }

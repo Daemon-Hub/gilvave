@@ -2,8 +2,9 @@
 @use '../../common/mixins' as *;
 
 .message {
-    content-visibility: auto;
-    contain-intrinsic-size: auto 54px;
+    // A cursor page needs real row heights before restoring the visible message.
+    contain: layout style;
+    &[data-highlight] { background: $color-primary-alpha-15; }
     display: flex;
     align-items: flex-start;
     flex-shrink: 0;
@@ -128,27 +129,48 @@
                 color: $color-icon-cyan;
                 opacity: 0.9;
             }
-
-            &.is-failed {
-                color: $color-danger;
-                display: inline-flex;
-                align-items: center;
-                gap: 4px;
-
-                svg {
-                    color: $color-danger;
-                    stroke: $color-danger;
-                }
-
-                .message-failed-label {
-                    font-size: 11px;
-                    font-weight: 600;
-                    color: $color-danger;
-                    user-select: none;
-                }
-            }
         }
     }
 
-    // ── Пузырь сообщения с обводкой ──
+    .delivery-notice {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 2px 8px;
+        font-size: 13px;
+        color: $color-text-chat;
+
+        button {
+            min-height: 36px;
+            background: transparent;
+            color: $color-text-author;
+            font-weight: 600;
+            text-decoration: underline;
+            text-underline-offset: 3px;
+            cursor: pointer;
+            @include respond-to(md) { min-height: 44px; }
+        }
+    }
+}
+
+@include respond-to(md) {
+    .messages-area .messages-list {
+        padding-inline: 6px;
+        min-width: 0;
+        .message {
+            min-width: 0;
+            max-width: 100%;
+            gap: 7px;
+            padding-inline: 4px;
+            .message-avatar, .message-avatar-spacer { width: 30px; }
+            .message-avatar { height: 30px; }
+            .message-body { flex: 1 1 0; }
+            .message-header .author { min-width: 0; flex-shrink: 1; }
+            .message-bubble {
+                padding: 8px 10px;
+                .message-markdown-content pre { padding: 9px; }
+                .message-read-more-btn { min-height: 44px; }
+            }
+        }
+    }
 }

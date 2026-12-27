@@ -422,7 +422,9 @@ impl VoiceManager {
 
                         let binding = RemoteAudioBinding {
                             element: audio_el,
-                            track: track.clone(),
+                            // MediaStreamTrack.clone() creates a different browser track.
+                            // Cleanup must detach onended from the exact object above.
+                            track,
                             source_node: source_node_opt,
                             gain_node: gain_node_opt,
                             track_id: track_id.clone(),
@@ -531,7 +533,7 @@ impl VoiceManager {
                     if let Some(user_id) = matched_cam_user {
                         remote_video_tracks_for_cb
                             .borrow_mut()
-                            .insert((user_id, VoiceVideoTrackKind::Camera), track.clone());
+                            .insert((user_id, VoiceVideoTrackKind::Camera), Clone::clone(&track));
                         if let Some(&pref) = remote_track_codecs_for_cb
                             .borrow()
                             .get(&(user_id, VoiceVideoTrackKind::Camera))
@@ -550,7 +552,7 @@ impl VoiceManager {
                     } else if let Some(user_id) = matched_screen_user {
                         remote_video_tracks_for_cb
                             .borrow_mut()
-                            .insert((user_id, VoiceVideoTrackKind::Screen), track.clone());
+                            .insert((user_id, VoiceVideoTrackKind::Screen), Clone::clone(&track));
                         if let Some(&pref) = remote_track_codecs_for_cb
                             .borrow()
                             .get(&(user_id, VoiceVideoTrackKind::Screen))
@@ -710,10 +712,11 @@ impl VoiceManager {
 
         if let Some(call) = call_opt {
             call.publisher_answer.borrow_mut().take();
-            if let Some(vad) = call.vad.as_ref() {
-                // Keep borrowing immutably for immediate track cleanup first.
-                let _ = vad;
-            }
+            call.publisher_pc.set_onicecandidate(None);
+            call.publisher_pc.set_onconnectionstatechange(None);
+            call.subscriber_pc.set_onicecandidate(None);
+            call.subscriber_pc.set_onconnectionstatechange(None);
+            call.subscriber_pc.set_ontrack(None);
             Self::stop_all_call_media_immediately(&call, voice_ctx);
 
             if let Some(vad) = call.vad {
@@ -754,12 +757,6 @@ impl VoiceManager {
             if let Some(ctx) = call.audio_ctx {
                 let _ = ctx.close();
             }
-
-            call.publisher_pc.set_onicecandidate(None);
-            call.publisher_pc.set_onconnectionstatechange(None);
-            call.subscriber_pc.set_onicecandidate(None);
-            call.subscriber_pc.set_onconnectionstatechange(None);
-            call.subscriber_pc.set_ontrack(None);
 
             call.publisher_pc.close();
             call.subscriber_pc.close();

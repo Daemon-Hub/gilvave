@@ -279,7 +279,7 @@ impl VoiceManager {
             let call = guard.as_ref()?;
             call.remote_video_tracks
                 .borrow_mut()
-                .insert((user_id, track_kind), track.clone());
+                .insert((user_id, track_kind), Clone::clone(track));
             let pref = call
                 .remote_track_codecs
                 .borrow()

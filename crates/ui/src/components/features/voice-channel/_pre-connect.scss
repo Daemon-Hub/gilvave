@@ -33,6 +33,7 @@
     display: flex;
     flex-direction: column;
     height: 100%;
+    min-height: 0;
     flex: 1;
     min-width: 0;
     background: $color-bg-panel;
@@ -53,6 +54,13 @@
     gap: 12px;
     flex-shrink: 0;
     z-index: 2;
+
+    @include respond-to(md) {
+        padding: 0 12px 0 4px;
+        gap: 4px;
+        height: 48px;
+        min-height: 48px;
+    }
 
     .chat-back-btn {
         display: none;
@@ -79,12 +87,17 @@
         }
 
         @include respond-to(md) {
-            display: inline-flex;
+            @include flex-center;
+            flex: none;
+            width: 44px;
+            height: 44px;
+            span { display: none; }
         }
     }
 
     .voice-header-main {
         display: flex;
+        @include respond-to(md) { flex: 1; justify-content: space-between; }
         align-items: center;
         gap: 12px;
         min-width: 0;
@@ -92,6 +105,7 @@
 
     .voice-header-title {
         display: flex;
+        min-width: 0;
         align-items: center;
         gap: 8px;
         font-weight: $font-weight-bold;
@@ -99,6 +113,7 @@
         color: $color-text-white;
 
         .voice-channel-icon {
+            flex: none;
             display: flex;
             align-items: center;
             justify-content: center;
@@ -116,6 +131,10 @@
     }
 
     .voice-header-badge {
+        flex: none;
+        @include respond-to(sm) {
+            &:not(.connected) { display: none; }
+        }
         font-size: $font-size-xxs;
         font-weight: $font-weight-semibold;
         padding: 3px 10px;
@@ -134,12 +153,14 @@
     }
 
     .voice-header-server-info {
+        @include truncate;
+        max-width: 35%;
         font-size: $font-size-xs;
         color: $color-text-muted;
         font-weight: $font-weight-medium;
         user-select: none;
 
-        @include respond-to(sm) {
+        @include respond-to(md) {
             display: none;
         }
     }
@@ -151,13 +172,13 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
+    min-height: 0;
     padding: 32px 24px;
     position: relative;
     overflow-y: auto;
 
-    @include respond-to(sm) {
-        padding: 20px 14px;
+    @include respond-to(md) {
+        padding: 12px;
     }
 
     &.connected {
@@ -167,14 +188,17 @@
         align-items: stretch;
         justify-content: stretch;
 
-        @include respond-to(sm) {
-            padding: 6px;
+        @include respond-to(md) {
+            padding: 0;
         }
     }
 }
 
 // ── Pre-connect Welcome Screen ─────────────────────────────────────────────────
 .voice-welcome-card {
+    margin-block: auto;
+    flex: none;
+    overflow-wrap: anywhere;
     max-width: 500px;
     width: 100%;
     background: $color-bg-panel-dark;
@@ -187,7 +211,7 @@
     text-align: center;
     box-shadow: 0 12px 40px $color-black-alpha-35;
 
-    @include respond-to(sm) {
+    @include respond-to(md) {
         padding: 24px 16px;
         border-radius: $radius-lg;
     }
@@ -200,6 +224,8 @@
         align-items: center;
         justify-content: center;
         margin-bottom: 24px;
+
+        @include respond-to(md) { width: 84px; height: 84px; }
 
         .radar-ring {
             position: absolute;
@@ -233,6 +259,7 @@
     }
 
     .voice-welcome-title {
+        max-width: 100%;
         font-size: 24px;
         font-weight: $font-weight-bold;
         color: $color-text-white;
@@ -256,8 +283,8 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        gap: 12px;
-        margin-bottom: 30px;
+        gap: 8px;
+        margin-bottom: 24px;
         flex-wrap: wrap;
 
         .spec-item {
@@ -267,7 +294,7 @@
             font-size: $font-size-xs;
             color: $color-text-channel;
             background: $color-white-alpha-06;
-            padding: 7px 14px;
+            padding: 7px 10px;
             border-radius: $radius-full;
             border: 1px solid $color-border-subtle;
 
@@ -288,6 +315,7 @@
         align-items: center;
         justify-content: center;
         gap: 10px;
+        min-height: 48px;
         padding: 14px 30px;
         background: $gradient-voice-btn;
         color: $color-text-on-accent;
@@ -318,6 +346,26 @@
         &:active {
             transform: translateY(0) scale(0.98);
         }
+    }
+
+    @media (orientation: landscape) and (max-height: 560px) {
+        display: grid;
+        max-width: 660px;
+        grid-template-columns: minmax(84px, 22%) minmax(0, 1fr);
+        padding: 16px;
+        gap: 12px;
+        text-align: left;
+
+        .voice-radar-pulse {
+            grid-row: 1 / 4;
+            margin: auto;
+            width: 72px;
+            height: 72px;
+        }
+        .voice-welcome-title { font-size: 20px; margin: 0; }
+        .voice-welcome-desc { display: none; }
+        .voice-specs-row { margin: 0; justify-content: flex-start; }
+        .voice-connect-action-btn { justify-self: start; }
     }
 }
 

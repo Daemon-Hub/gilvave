@@ -4,7 +4,7 @@ resolver = "3"
 
 [workspace.package]
 version = "0.1.0"
-rust-version = "1.98"
+rust-version = "1.101"
 description = "Gilvave is a cross-platform, open-source chat application built with Rust and Tauri."
 authors = ["KIM", "Adam"]
 edition = "2024"
@@ -41,6 +41,7 @@ web-sys = { version = "0.3.107", features = [
     "CanvasRenderingContext2d",
     "Clipboard",
     "ClipboardEvent",
+    "CssStyleDeclaration",
     "DataTransfer",
     "DataTransferItem",
     "DataTransferItemList",
@@ -57,6 +58,7 @@ web-sys = { version = "0.3.107", features = [
     "Headers",
     "HtmlAudioElement",
     "HtmlCanvasElement",
+    "HtmlCollection",
     "HtmlDocument",
     "HtmlElement",
     "HtmlImageElement",
@@ -66,6 +68,7 @@ web-sys = { version = "0.3.107", features = [
     "HtmlVideoElement",
     "KeyboardEvent",
     "MediaDevices",
+    "MediaQueryList",
     "MediaStream",
     "MediaStreamAudioSourceNode",
     "MediaStreamConstraints",
@@ -78,6 +81,7 @@ web-sys = { version = "0.3.107", features = [
     "Request",
     "RequestCredentials",
     "RequestInit",
+    "ResizeObserver",
     "Response",
     "RtcConfiguration",
     "RtcIceCandidate",
@@ -121,6 +125,7 @@ strip = "debuginfo"
 debug = 0
 
 [profile.release]
+trim-paths = "object"
 opt-level = 3        # максимум скорости (инлайнинг, SIMD/векторизация) для нативной части
 lto = "fat"          # межкрейтовая глобальная оптимизация
 codegen-units = 1    # компиляция единым блоком: лучшие оптимизации, но дольше сборка
