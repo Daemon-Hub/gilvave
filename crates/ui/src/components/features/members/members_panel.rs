@@ -4,8 +4,8 @@ use crate::components::common::ServerContext;
 
 use super::member_item::MemberItem;
 
-#[component()]
-pub fn MembersPanel() -> View {
+#[component(inline_props)]
+pub fn MembersPanel(hidden: ReadSignal<bool>) -> View {
     let server_context = use_context::<ServerContext>();
 
     let online_members = create_memo(move || {
@@ -33,8 +33,10 @@ pub fn MembersPanel() -> View {
     let online_count = create_memo(move || online_members.with(|m| m.len()));
     let offline_count = create_memo(move || offline_members.with(|m| m.len()));
 
+    let has_offline = create_selector(move || offline_count.get() > 0);
+
     view! {
-        div(class="discord-members-panel") {
+        div(class="discord-members-panel", hidden=hidden) {
             div(class="panel-section") {
                 h3 { (format!("В сети: {}", online_count.get())) }
                 Keyed(
@@ -44,7 +46,7 @@ pub fn MembersPanel() -> View {
                 )
             }
 
-            (if offline_count.get() > 0 {
+            (if has_offline.get() {
                 view! {
                     div(class="panel-section") {
                         h3 { (format!("Не в сети: {}", offline_count.get())) }

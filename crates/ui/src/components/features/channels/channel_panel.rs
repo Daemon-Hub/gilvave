@@ -126,7 +126,7 @@ pub fn ChannelPanel() -> View {
         }
     };
 
-    let current_server_id = create_memo(move || {
+    let current_server_id = create_selector(move || {
         server_context
             .current
             .with(|s| s.as_ref().map(|srv| srv.id))

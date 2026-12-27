@@ -3,6 +3,7 @@
 
 // ─── Members panel (right sidebar) ───────────────────────────────────────────
 .discord-members-panel {
+    &[hidden] { display: none; }
     width: $panel-width-members;
     background: $color-bg-panel-dark;
     @include flex-col;

@@ -218,7 +218,10 @@ pub fn find_top_visible_message(container: &web_sys::HtmlElement) -> (Option<Mes
     let id = el
         .get_attribute("data-message-id")
         .and_then(|s| s.parse().ok());
-    let offset = (c_rect.top() - el.get_bounding_client_rect().top()).round() as i32;
+    // Round the same content coordinate on save and restore, even for half-pixel rows.
+    let scroll = container.scroll_top();
+    let top = f64::from(scroll) + (el.get_bounding_client_rect().top() - c_rect.top());
+    let offset = scroll - top.round() as i32;
     (id, offset)
 }
 

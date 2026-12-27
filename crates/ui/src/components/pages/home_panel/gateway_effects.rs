@@ -62,35 +62,25 @@ pub(super) fn setup_preference_effects(ui_modal_context: UiModalContext) {
 }
 
 pub(super) fn setup_server_members_effect(server_context: ServerContext) {
-    let last_members_server_id = create_signal::<Option<gilvave_core::ids::ServerId>>(None);
-    create_effect(move || {
-        let current_srv_id = server_context
+    let selected = create_selector(move || {
+        server_context
             .current
-            .with(|s| s.as_ref().map(|srv| srv.id));
-        if let Some(server_id) = current_srv_id {
-            let already_loaded = last_members_server_id.get_untracked() == Some(server_id)
-                && server_context.members.with_untracked(|m| !m.is_empty());
-            if !already_loaded {
-                last_members_server_id.set(Some(server_id));
-                spawn_local_scoped(async move {
-                    let _ = WsService::server_online(server_id).await;
-                    if let Ok(members) = Api::get_members(server_id).await
-                        && server_context
-                            .current
-                            .with_untracked(|s| s.as_ref().map(|srv| srv.id))
-                            == Some(server_id)
-                    {
-                        cache_member_avatars(server_context, &members);
-                        server_context.members.set(members);
-                    }
-                });
-            }
-        } else {
-            last_members_server_id.set(None);
-            server_context.members.set(vec![]);
-            server_context
-                .online_users
-                .set(std::collections::HashSet::new());
+            .with(|s| s.as_ref().map(|server| server.id))
+    });
+    create_effect(move || {
+        let server_id = selected.get();
+        server_context.members.set(Vec::new());
+        server_context.online_users.set(Default::default());
+        if let Some(server_id) = server_id {
+            spawn_local_scoped(async move {
+                let _ = WsService::server_online(server_id).await;
+                if let Ok(members) = Api::get_members(server_id).await
+                    && selected.get_untracked() == Some(server_id)
+                {
+                    cache_member_avatars(server_context, &members);
+                    server_context.members.set(members);
+                }
+            });
         }
     });
 }

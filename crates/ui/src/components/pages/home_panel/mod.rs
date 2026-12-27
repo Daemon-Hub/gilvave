@@ -256,7 +256,7 @@ pub fn HomePanel() -> View {
         m_ctx.selected_dm_name.set(None);
     };
 
-    let is_home_active = create_memo(move || server_context.current.with(|c| c.is_none()));
+    let is_home_active = create_selector(move || server_context.current.with(|c| c.is_none()));
     let home_pill_class = move || {
         if is_home_active.get() {
             "home-pill active"
@@ -300,11 +300,9 @@ pub fn HomePanel() -> View {
             .with(|c| c.as_ref().map(|ch| ch.r#type))
     });
 
-    let should_show_members = create_memo(move || {
-        let is_server_selected = server_context.current.with(|c| c.is_some());
-        let in_voice = active_channel_type.get() == Some(ChannelType::VOICE)
-            || voice_context.current_channel_id.get().is_some();
-        is_server_selected && !in_voice
+    let in_voice = create_selector(move || {
+        active_channel_type.get() == Some(ChannelType::VOICE)
+            || voice_context.current_channel_id.get().is_some()
     });
 
     let context_menu_ctx = use_context::<crate::components::ui::ContextMenuContext>();
@@ -400,7 +398,7 @@ pub fn HomePanel() -> View {
                 }
 
                 div(class=discord_content_class) {
-                    (if server_context.current.with(|c| c.is_some()) {
+                    (if !is_home_active.get() {
                         view! {
                             ChannelPanel()
 
@@ -428,8 +426,8 @@ pub fn HomePanel() -> View {
             }
 
             (move || {
-                if should_show_members.get() {
-                    view! { MembersPanel() }
+                if !is_home_active.get() {
+                    view! { MembersPanel(hidden=in_voice) }
                 } else {
                     view! {}
                 }
