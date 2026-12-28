@@ -90,13 +90,7 @@ fn dashboard_main_view(
                             h1 { (greeting) }
                             p { "Ваше уютное пространство для текстовых, голосовых и видео чатов без ограничений." }
                         }
-                        div(class="hero-decoration") {
-                            object(
-                                data="/public/stars.svg",
-                                r#type="image/svg+xml",
-                                width="80", height="80"
-                            )
-                        }
+                        img(class="hero-decoration", src="/public/stars.svg", alt="", width="80", height="80")
                     }
                 }
             } else {

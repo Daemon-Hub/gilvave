@@ -92,6 +92,8 @@
         }
     }
 
+    .lightbox-full-img[hidden] { display: none; }
+
     .lightbox-full-img,
     .lightbox-full-video {
         max-width: 90vw;

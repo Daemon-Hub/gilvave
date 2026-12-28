@@ -1,4 +1,6 @@
+mod image_cache;
 mod image_io;
+pub(crate) use image_cache::{ImageLoad, cache_viewed_media};
 mod pictures;
 pub use pictures::{ImageCrop, LocalPicture, Picture, PictureKind, Pictures};
 mod parser;

@@ -137,6 +137,7 @@ pub fn ProfileSettingsModal() -> View {
                 }
             }
 
+            screen_wrapper.set(ActiveScreen::Login);
             user_profile.user_id.set(None);
             user_profile.username.set(String::new());
             user_profile.display_name.set(String::new());
@@ -144,10 +145,12 @@ pub fn ProfileSettingsModal() -> View {
             user_profile.banner.set(String::new());
             user_profile.bio.set(String::new());
             user_profile.friends.set(Vec::new());
+            user_profile.friends_loading.set(false);
 
             server_context.current.set(None);
             server_context.list.set(Vec::new());
             server_context.members.set(Vec::new());
+            server_context.voice_avatars.set(Default::default());
             server_context
                 .online_users
                 .set(std::collections::HashSet::new());
@@ -170,6 +173,8 @@ pub fn ProfileSettingsModal() -> View {
             modal_context.replying_to.set(None);
             modal_context.editing_message.set(None);
             modal_context.forwarding_message.set(None);
+            modal_context.lightbox_image.set(None);
+            modal_context.active_fullscreen_video.set(None);
             modal_context.draft_message.set(String::new());
             modal_context.pending_attachments.update(|list| {
                 for a in list.drain(..) {
@@ -187,7 +192,6 @@ pub fn ProfileSettingsModal() -> View {
             create_server_context.is_modal_open.set(false);
 
             show_logout_confirm.set(false);
-            screen_wrapper.set(ActiveScreen::Login);
         });
     };
 

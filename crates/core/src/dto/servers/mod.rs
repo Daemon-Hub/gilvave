@@ -33,7 +33,7 @@ pub struct Server {
     pub created_at: OffsetDateTime,
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Hash, Clone)]
 pub struct MemberView {
     pub user_id: UserId,
     pub username: String,

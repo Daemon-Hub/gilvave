@@ -8,7 +8,6 @@ mod video_player;
 use std::{cell::Cell, rc::Rc};
 
 use sycamore::prelude::*;
-#[cfg(target_arch = "wasm32")]
 use wasm_bindgen::JsCast;
 
 pub(super) use crate::components::common::media::resolve_canonical_media_url;
@@ -29,7 +28,6 @@ pub(super) fn create_alive_flag() -> Rc<Cell<bool>> {
     alive
 }
 
-#[cfg(target_arch = "wasm32")]
 pub(super) fn scroll_messages_list_if_near_bottom(el: &web_sys::HtmlElement) {
     if let Some(closest_list) = el.closest(".messages-list").ok().flatten()
         && let Ok(list_el) = closest_list.dyn_into::<web_sys::HtmlElement>()

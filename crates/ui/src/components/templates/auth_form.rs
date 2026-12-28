@@ -1,4 +1,3 @@
-use crate::components::common::classes;
 use sycamore::prelude::*;
 
 use crate::components::{
@@ -10,18 +9,18 @@ use crate::components::{
 #[component]
 pub fn AuthForm() -> View {
     let screen_wrapper = use_context::<ScreenWrapper>();
-    let is_auth_screen = MaybeDyn::from(move || screen_wrapper.is_auth());
+    // Preserve partially filled forms between tabs, release them when signed in.
+    let visible = create_selector(move || screen_wrapper.is_auth());
 
     view! {
-        div(
-            class=classes(vec![
-                "container".into(),
-                ("active", is_auth_screen.clone()).into(),
-            ]),
-        ) {
-            FormTabs()
-            LoginPanel(is_active=(move || screen_wrapper.is_login()).into())
-            RegisterPanel(is_active=(move || screen_wrapper.is_register() || screen_wrapper.is_register_confirm()).into())
-        }
+        (if visible.get() {
+            view! {
+                div(class="container active") {
+                    FormTabs()
+                    LoginPanel(is_active=(move || screen_wrapper.is_login()).into())
+                    RegisterPanel(is_active=(move || screen_wrapper.is_register() || screen_wrapper.is_register_confirm()).into())
+                }
+            }
+        } else { view! {} })
     }
 }

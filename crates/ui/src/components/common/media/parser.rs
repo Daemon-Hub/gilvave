@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 /// Прикрепляемый файл, ожидающий подтверждения отправки пользователем
 #[derive(Clone, PartialEq)]
 pub struct PendingAttachment {
@@ -164,13 +166,13 @@ pub struct ActiveFullscreenVideo {
 }
 
 /// Extract media only from actual Markdown links, never from code examples.
-pub fn extract_message_media_and_text(content: &str) -> (String, Vec<ParsedAttachment>) {
+pub fn extract_message_media_and_text(content: &str) -> (Cow<'_, str>, Vec<ParsedAttachment>) {
     use pulldown_cmark::{Event, LinkType, Parser, Tag};
     if !content.contains("](") {
-        return (content.to_owned(), Vec::new());
+        return (Cow::Borrowed(content), Vec::new());
     }
     let mut attachments = Vec::new();
-    let mut clean = String::with_capacity(content.len());
+    let mut clean = String::new();
     let mut copied = 0;
     for (event, range) in Parser::new(content).into_offset_iter() {
         if range.start < copied {
@@ -218,9 +220,15 @@ pub fn extract_message_media_and_text(content: &str) -> (String, Vec<ParsedAttac
         clean.push_str(&content[copied..range.start]);
         copied = range.end;
     }
+    if attachments.is_empty() {
+        return (
+            Cow::Borrowed(content.trim_end_matches(['\n', '\r'])),
+            attachments,
+        );
+    }
     clean.push_str(&content[copied..]);
     clean.truncate(clean.trim_end_matches(['\n', '\r']).len());
-    (clean, attachments)
+    (Cow::Owned(clean), attachments)
 }
 
 /// Use the same Markdown boundaries in the editor and the feed.
@@ -243,7 +251,7 @@ pub fn extract_attachments_from_markdown(content: &str) -> (String, Vec<PendingA
             PendingAttachment::from_existing(name, url, preview, video, id)
         })
         .collect();
-    (text, attachments)
+    (text.into_owned(), attachments)
 }
 
 #[cfg(test)]
@@ -261,6 +269,20 @@ mod tests {
             );
             let text = format!("{prefix}x{}", "🙂".repeat(10));
             assert_eq!(parse_file_id_from_url(&text), None);
+        }
+    }
+
+    #[test]
+    fn plain_text_and_ordinary_links_borrow_the_message_body() {
+        for input in [
+            "Обычное сообщение\n",
+            "[ссылка](https://example.org)",
+            "`![x](file:1)`",
+        ] {
+            let (text, attachments) = super::extract_message_media_and_text(input);
+            assert!(matches!(text, std::borrow::Cow::Borrowed(_)));
+            assert_eq!(text, input);
+            assert!(attachments.is_empty());
         }
     }
 

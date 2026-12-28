@@ -11,7 +11,7 @@ use sycamore::prelude::*;
 pub(crate) fn view_all_friends<F1, F2, F3, F4>(
     friends_signal: Signal<Vec<FriendView>>,
     search_signal: Signal<String>,
-    is_loading: Signal<bool>,
+    is_loading: ReadSignal<bool>,
     on_start_chat: F1,
     on_block: F2,
     on_remove: F3,

@@ -82,11 +82,6 @@ pub fn RegisterPanel(props: RegisterFormProps) -> View {
         }
     });
 
-    on_cleanup(move || {
-        is_waiting_confirmation.set(false);
-        poll_session_id.set(poll_session_id.get() + 1);
-    });
-
     let on_submit: Rc<dyn Fn(SubmitEvent)> = Rc::new(move |event: SubmitEvent| {
         event.prevent_default();
         if loading.get() {
@@ -113,26 +108,38 @@ pub fn RegisterPanel(props: RegisterFormProps) -> View {
                 let email_for_waiting = data.email.clone();
                 let password_for_waiting = data.password.clone();
 
+                loading.set(true);
                 wasm_bindgen_futures::spawn_local(async move {
-                    loading.set(true);
                     let res = Api::register_validate(RegisterRequest {
                         username: data.name,
                         email: data.email,
                         password: data.password,
                     })
                     .await;
+                    if !loading.is_alive() {
+                        return;
+                    }
                     loading.set(false);
+                    if !screen_wrapper.is_register() {
+                        return;
+                    }
                     match res {
                         Ok(_) => {
                             waiting_email.set(email_for_waiting.clone());
                             saved_password.set(password_for_waiting.clone());
                             is_waiting_confirmation.set(true);
+                            manual_checking.set(false);
                             manual_status_msg.set(None);
 
                             let current_session_id = poll_session_id.get() + 1;
                             poll_session_id.set(current_session_id);
 
-                            // Background autologin polling every 5 seconds
+                            let waiting = move || {
+                                is_waiting_confirmation.is_alive()
+                                    && is_waiting_confirmation.get_untracked()
+                                    && poll_session_id.get_untracked() == current_session_id
+                                    && screen_wrapper.is_register()
+                            };
                             wasm_bindgen_futures::spawn_local(async move {
                                 loop {
                                     gloo_timers::future::sleep(core::time::Duration::from_millis(
@@ -140,10 +147,7 @@ pub fn RegisterPanel(props: RegisterFormProps) -> View {
                                     ))
                                     .await;
 
-                                    if !is_waiting_confirmation.get()
-                                        || poll_session_id.get() != current_session_id
-                                        || !screen_wrapper.is_register()
-                                    {
+                                    if !waiting() {
                                         break;
                                     }
 
@@ -158,10 +162,7 @@ pub fn RegisterPanel(props: RegisterFormProps) -> View {
                                                 .to_json(),
                                         };
 
-                                    if !is_waiting_confirmation.get()
-                                        || poll_session_id.get() != current_session_id
-                                        || !screen_wrapper.is_register()
-                                    {
+                                    if !waiting() {
                                         break;
                                     }
 
@@ -172,10 +173,7 @@ pub fn RegisterPanel(props: RegisterFormProps) -> View {
                                     })
                                     .await;
 
-                                    if !is_waiting_confirmation.get()
-                                        || poll_session_id.get() != current_session_id
-                                        || !screen_wrapper.is_register()
-                                    {
+                                    if !waiting() {
                                         break;
                                     }
 
@@ -222,6 +220,7 @@ pub fn RegisterPanel(props: RegisterFormProps) -> View {
 
         let target_email = waiting_email.get_clone();
         let target_password = saved_password.get_clone();
+        let session = poll_session_id.get_untracked();
 
         wasm_bindgen_futures::spawn_local(async move {
             let device_info = match invoke_command(CommandArgs::GetDeviceInfo.to_json()).await {
@@ -229,6 +228,9 @@ pub fn RegisterPanel(props: RegisterFormProps) -> View {
                 _ => gilvave_core::settings::collect_device_info().to_json(),
             };
 
+            if !manual_checking.is_alive() || poll_session_id.get_untracked() != session {
+                return;
+            }
             let res = Api::login(LoginRequest {
                 email: target_email,
                 password: target_password,
@@ -236,6 +238,9 @@ pub fn RegisterPanel(props: RegisterFormProps) -> View {
             })
             .await;
 
+            if !manual_checking.is_alive() || poll_session_id.get_untracked() != session {
+                return;
+            }
             manual_checking.set(false);
 
             match res {

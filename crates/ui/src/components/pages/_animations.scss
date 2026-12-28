@@ -6,8 +6,7 @@
 
 // ─── Chat messages (slide in on load) ────────────────────────────────────────
 .chat-message {
-    opacity: 0;
-    animation: slideInUp 0.28s ease forwards;
+    animation: slideInUp 0.28s ease backwards;
 
     @for $i from 1 through 40 {
         &:nth-child(#{$i}) {
@@ -21,9 +20,8 @@
 }
 
 // ─── Server icons (drop in from top) ─────────────────────────────────────────
-.server-icon {
-    opacity: 0;
-    animation: serverIconSlide 0.35s ease forwards;
+:root:not([data-webview2]) .server-icon {
+    animation: serverIconSlide 0.35s ease backwards;
 
     @for $i from 1 through 30 {
         &:nth-child(#{$i}) {
@@ -34,8 +32,7 @@
 
 // ─── Channel items (slide from left sequentially from 1st to last) ───────────
 .channel-item {
-    opacity: 0;
-    animation: channelSlide 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    animation: channelSlide 0.28s cubic-bezier(0.22, 1, 0.36, 1) backwards;
 
     @for $i from 1 through 60 {
         &:nth-child(#{$i}) {
@@ -50,8 +47,7 @@
 
 // ─── Member items (slide from right sequentially) ────────────────────────────
 .discord-members-panel .member-item {
-    opacity: 0;
-    animation: memberSlide 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    animation: memberSlide 0.28s cubic-bezier(0.22, 1, 0.36, 1) backwards;
 
     @for $i from 1 through 50 {
         &:nth-child(#{$i}) {

@@ -40,7 +40,7 @@ pub fn ServerIcon(
                 view! { span { (first_char) } }
             } else {
                 let icon_str = icon_url.get_clone();
-                view! { img(src=icon_str) }
+                view! { img(loading="lazy", decoding="async", src=icon_str, alt=server_name.get_clone()) }
             })
         }
     }

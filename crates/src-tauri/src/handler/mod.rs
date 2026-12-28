@@ -9,7 +9,10 @@ use gilvave_core::{
     security::{get_access_token, get_refresh_token, set_access_token, set_refresh_token},
     settings::collect_device_info,
 };
-use tauri::{State, WebviewWindow};
+use tauri::{
+    State, WebviewWindow,
+    ipc::{InvokeResponseBody, IpcResponse},
+};
 
 use crate::{DbState, MediaEngineState, ProxyRuntimeState, SharedHttpClient};
 
@@ -119,11 +122,11 @@ pub async fn handle_command(
     http: State<'_, SharedHttpClient>,
     media: State<'_, MediaEngineState>,
     proxy_state: State<'_, ProxyRuntimeState>,
-) -> Result<CommandResult, ()> {
+) -> Result<InvokeResponseBody, ()> {
     let db_arc = db.inner().clone();
     let http_client = http.client();
 
-    Ok(match command {
+    let response = match command {
         CommandArgs::GetAccessToken => {
             let token = tokio::task::spawn_blocking(move || {
                 read_token_sync(&db_arc, "access_token", get_access_token)
@@ -208,6 +211,13 @@ pub async fn handle_command(
             let _ = enabled;
             CommandResult::Ok(CommandResponse::SetCloseToTray)
         }
+        CommandArgs::SetWebviewMemoryTarget(target) => {
+            #[cfg(target_os = "windows")]
+            crate::configure_webview_memory(&window, target);
+            #[cfg(not(target_os = "windows"))]
+            let _ = target;
+            CommandResult::Ok(CommandResponse::SetWebviewMemoryTarget)
+        }
         CommandArgs::WindowStartDragging => {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             let _ = window.start_dragging();
@@ -234,8 +244,23 @@ pub async fn handle_command(
         | CommandArgs::SyncCachedChannels { .. }
         | CommandArgs::GetCachedFriends
         | CommandArgs::SyncCachedFriends { .. }) => cache::handle_cache_command(cmd, db_arc).await,
+        CommandArgs::GetCachedMedia {
+            file_id,
+            filename,
+            download_url,
+        } => {
+            return files::get_cached_media(
+                &window,
+                db_arc,
+                &http_client,
+                &file_id,
+                &filename,
+                download_url,
+            )
+            .await
+            .map_err(|_| ());
+        }
         cmd @ (CommandArgs::SaveCachedFile { .. }
-        | CommandArgs::GetCachedMedia { .. }
         | CommandArgs::OpenFile { .. }
         | CommandArgs::SaveFileToDownloads { .. }) => {
             files::handle_file_command(cmd, &window, db_arc, &http_client).await
@@ -262,5 +287,6 @@ pub async fn handle_command(
         | CommandArgs::RestartApp) => {
             proxy::handle_proxy_command(cmd, &window, db_arc, &http, &media, &proxy_state).await
         }
-    })
+    };
+    response.body().map_err(|_| ())
 }

@@ -7,7 +7,7 @@ use sycamore::prelude::*;
 pub(crate) fn view_blocked<F>(
     blocked_signal: Signal<Vec<BlockedUserView>>,
     search_signal: Signal<String>,
-    is_loading: Signal<bool>,
+    is_loading: ReadSignal<bool>,
     on_unblock: F,
 ) -> View
 where

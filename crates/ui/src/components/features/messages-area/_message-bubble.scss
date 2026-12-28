@@ -364,17 +364,13 @@
         }
     }
 
-    // ── Скругление углов в стиле Telegram для цепочек сообщений ──
-    &.group-first:not(.group-last) .message-bubble {
-        border-radius: 4px 14px 14px 4px;
-    }
-
-    &.chained:not(.group-last) .message-bubble {
-        border-radius: 4px 14px 14px 4px;
-    }
-
-    &.chained.group-last .message-bubble {
+    &.chained .message-bubble {
         border-radius: 4px 4px 14px 14px;
+    }
+
+    // Appending a message must only change the corners, without remounting playing media.
+    &:has(+ .message.chained, + .chat-unread-divider + .message.chained) .message-bubble {
+        border-radius: 4px 14px 14px 4px;
     }
 }
 

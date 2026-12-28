@@ -26,6 +26,12 @@ pub enum FriendsTab {
     AddFriend,
 }
 
+#[derive(Clone, Copy)]
+enum RefreshScope {
+    Requests,
+    All,
+}
+
 #[component]
 pub fn FriendsPanel() -> View {
     let modal_context = use_context::<UiModalContext>();
@@ -38,16 +44,19 @@ pub fn FriendsPanel() -> View {
     let blocked = create_signal::<Vec<BlockedUserView>>(Vec::new());
 
     let search_query = create_signal::<String>(String::new());
-    let is_loading = create_signal::<bool>(true);
+    let panel_loading = create_signal(true);
+    let is_loading = create_memo(move || panel_loading.get() || user_profile.friends_loading.get());
 
     let add_friend_input = create_signal::<String>(String::new());
     let add_friend_result = create_signal::<Option<(bool, String)>>(None);
     let action_message = create_signal::<Option<(bool, String)>>(None);
 
-    let load_all_data = move || {
-        is_loading.set(true);
+    let load_all_data = move |scope: RefreshScope| {
+        panel_loading.set(true);
         spawn_local_scoped(async move {
-            if let Ok(f) = Api::get_friends().await {
+            if matches!(scope, RefreshScope::All)
+                && let Ok(f) = Api::get_friends().await
+            {
                 friends.set(f);
             }
             if let Ok(r) = Api::get_friend_requests().await {
@@ -58,15 +67,15 @@ pub fn FriendsPanel() -> View {
             {
                 blocked.set(b);
             }
-            is_loading.set(false);
+            panel_loading.set(false);
         });
     };
 
-    // Initial fetch on component mount
-    load_all_data();
+    // The session refresh loads friends even when this panel is unmounted.
+    load_all_data(RefreshScope::Requests);
 
     let on_refresh_click = move |_| {
-        load_all_data();
+        load_all_data(RefreshScope::All);
     };
 
     let on_start_chat = move |friend_id: UserId, friend_name: String| {

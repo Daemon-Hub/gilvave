@@ -7,11 +7,11 @@ use crate::{
         VoiceContext, save_close_to_tray, save_show_greeting, save_show_quick_actions,
         save_windowed_mode,
     },
-    gateway::service::WsService,
+    gateway::{handler::ConnectionEvent, service::WsService},
     http::api::Api,
 };
 
-use super::sync::{cache_member_avatars, sync_profile_to_context, sync_servers_to_context};
+use super::sync::{set_server_members, sync_profile_to_context, sync_servers_to_context};
 
 pub(super) fn setup_preference_effects(ui_modal_context: UiModalContext) {
     create_effect(move || {
@@ -77,8 +77,7 @@ pub(super) fn setup_server_members_effect(server_context: ServerContext) {
                 if let Ok(members) = Api::get_members(server_id).await
                     && selected.get_untracked() == Some(server_id)
                 {
-                    cache_member_avatars(server_context, &members);
-                    server_context.members.set(members);
+                    set_server_members(server_context, members);
                 }
             });
         }
@@ -87,18 +86,17 @@ pub(super) fn setup_server_members_effect(server_context: ServerContext) {
 
 pub(super) fn setup_home_session_and_gateway(
     screen_wrapper: ScreenWrapper,
+    initial_profile: Signal<Option<gilvave_core::dto::users::profile::UserView>>,
     user_profile: UserProfileContext,
     ui_modal_context: UiModalContext,
     server_context: ServerContext,
     channel_context: ChannelContext,
     voice_context: VoiceContext,
 ) {
-    let session_active = create_signal(false);
-    let gw_listener_started = create_signal(false);
+    let at_home = create_selector(move || screen_wrapper.is_home());
 
     create_effect(move || {
-        if !screen_wrapper.is_home() {
-            session_active.set(false);
+        if !at_home.get() {
             if crate::voice::VoiceManager::is_connected() {
                 let uid = user_profile.user_id.get_untracked();
                 wasm_bindgen_futures::spawn_local(async move {
@@ -107,11 +105,7 @@ pub(super) fn setup_home_session_and_gateway(
             }
             return;
         }
-        if session_active.get_untracked() {
-            return;
-        }
-        session_active.set(true);
-
+        user_profile.friends_loading.set(true);
         // 1. Instant 0ms cache restore from localStorage & SQLite
         if let Some(storage) = web_sys::window()
             .and_then(|w| w.local_storage().ok())
@@ -157,39 +151,50 @@ pub(super) fn setup_home_session_and_gateway(
             let _ = WsService::listen_web_socket().await;
         });
 
-        // 3. Initial network fetch & retry loop for delayed connections or empty cache
-        spawn_local_scoped(async move {
-            let servers_synced = sync_servers_to_context(server_context).await;
-            let _ = sync_profile_to_context(user_profile).await;
+        // A reconnect replaces an in-flight refresh. The initial connection already
+        // has one, and slow HTTP requests must not hold up presence or voice events.
+        let refresh = create_signal(());
+        create_effect(move || {
+            refresh.track();
+            let profile = initial_profile.update(Option::take);
+            spawn_local_scoped(async move {
+                let servers_synced = sync_servers_to_context(server_context).await;
+                let _ = sync_profile_to_context(user_profile, profile).await;
 
-            if !servers_synced && server_context.list.with(|l| l.is_empty()) {
-                for delay_sec in [1, 2, 3, 5] {
-                    gloo_timers::future::sleep(core::time::Duration::from_secs(delay_sec)).await;
-                    if !screen_wrapper.is_home() || !server_context.list.with(|l| l.is_empty()) {
-                        break;
-                    }
-                    if sync_servers_to_context(server_context).await {
-                        let _ = sync_profile_to_context(user_profile).await;
-                        break;
+                if !servers_synced && server_context.list.with(|l| l.is_empty()) {
+                    for delay_sec in [1, 2, 3, 5] {
+                        gloo_timers::future::sleep(core::time::Duration::from_secs(delay_sec))
+                            .await;
+                        if !screen_wrapper.is_home() || !server_context.list.with(|l| l.is_empty())
+                        {
+                            break;
+                        }
+                        if sync_servers_to_context(server_context).await {
+                            let _ = sync_profile_to_context(user_profile, None).await;
+                            break;
+                        }
                     }
                 }
-            }
+            });
         });
 
-        // 4. Subscribe to gateway events only once per mounted HomePanel
-        if !gw_listener_started.get_untracked() {
-            gw_listener_started.set(true);
+        // Logout cancels the scoped receiver. Each new session needs its own subscription.
+        {
             let mut gw_rx = crate::gateway::handler::subscribe_gateway_events();
             spawn_local_scoped(async move {
                 use futures_util::StreamExt;
+                let mut reconnecting = false;
                 while let Some(event) = gw_rx.next().await {
                     if !screen_wrapper.is_home() {
                         continue;
                     }
                     match event {
-                        crate::gateway::handler::GatewayEvent::Connected => {
-                            sync_servers_to_context(server_context).await;
-                            sync_profile_to_context(user_profile).await;
+                        crate::gateway::handler::GatewayEvent::Connection(
+                            ConnectionEvent::Connected,
+                        ) => {
+                            if std::mem::take(&mut reconnecting) {
+                                refresh.set(());
+                            }
                             if let Some(srv) = server_context.current.get_clone() {
                                 let _ = WsService::server_online(srv.id).await;
                             }
@@ -218,7 +223,10 @@ pub(super) fn setup_home_session_and_gateway(
                                 set.remove(&user_id);
                             });
                         }
-                        crate::gateway::handler::GatewayEvent::Disconnected => {
+                        crate::gateway::handler::GatewayEvent::Connection(
+                            ConnectionEvent::Disconnected,
+                        ) => {
+                            reconnecting = true;
                             if voice_context.current_channel_id.get_untracked().is_some() {
                                 crate::voice::VoiceManager::on_ws_disconnected(
                                     voice_context,
@@ -286,8 +294,7 @@ pub(super) fn setup_home_session_and_gateway(
                                                 .with_untracked(|s| s.as_ref().map(|srv| srv.id))
                                                 == Some(srv_id)
                                         {
-                                            cache_member_avatars(server_context, &members);
-                                            server_context.members.set(members);
+                                            set_server_members(server_context, members);
                                         }
                                     });
                                 }

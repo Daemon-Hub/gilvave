@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 use ws_stream_wasm::{WsMessage, WsMeta};
 
 use crate::{
-    gateway::handler::{GatewayEvent, dispatch_gateway_event, handle},
+    gateway::handler::{ConnectionEvent, GatewayEvent, dispatch_gateway_event, handle},
     utils::invoke_command,
 };
 
@@ -47,6 +47,9 @@ impl WsService {
 
                 {
                     let mut state_sender = SENDER.lock().await;
+                    if LISTENER_GEN.load(Ordering::SeqCst) != my_gen {
+                        break;
+                    }
                     *state_sender = None;
                 }
 
@@ -66,10 +69,15 @@ impl WsService {
                         let heartbeat_sender = sender.clone();
                         {
                             let mut state_sender = SENDER.lock().await;
+                            if LISTENER_GEN.load(Ordering::SeqCst) != my_gen {
+                                break;
+                            }
                             *state_sender = Some(sender);
                         }
 
-                        dispatch_gateway_event(GatewayEvent::Connected);
+                        dispatch_gateway_event(GatewayEvent::Connection(
+                            ConnectionEvent::Connected,
+                        ));
                         let (mut ws_sender, mut ws_receiver) = ws_stream.split();
 
                         let receive_task = async {
@@ -133,6 +141,10 @@ impl WsService {
 
                         {
                             let mut state_sender = SENDER.lock().await;
+                            // A previous session can finish closing after a new login.
+                            if LISTENER_GEN.load(Ordering::SeqCst) != my_gen {
+                                break;
+                            }
                             if let Some(s) = state_sender.take() {
                                 s.close_channel();
                             }
@@ -143,7 +155,9 @@ impl WsService {
                             break;
                         }
 
-                        dispatch_gateway_event(GatewayEvent::Disconnected);
+                        dispatch_gateway_event(GatewayEvent::Connection(
+                            ConnectionEvent::Disconnected,
+                        ));
                         let _ = crate::http::api::Api::update_tokens().await;
                         gloo_timers::future::sleep(core::time::Duration::from_millis(1000)).await;
                     }
@@ -153,7 +167,9 @@ impl WsService {
                         {
                             break;
                         }
-                        dispatch_gateway_event(GatewayEvent::Disconnected);
+                        dispatch_gateway_event(GatewayEvent::Connection(
+                            ConnectionEvent::Disconnected,
+                        ));
                         web_sys::console::error_1(
                             &format!(
                                 "[WS SERVICE] WebSocket connection error: {e:?}. Retrying in {retry_delay_secs}s..."

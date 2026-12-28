@@ -163,6 +163,10 @@
         min-width: 0;
     }
 
+    :root[data-webview2] & {
+        &, .channel-icon { transition: none; }
+    }
+
     &:hover {
         background: $color-bg-panel-hover;
         color: $color-text-heading;

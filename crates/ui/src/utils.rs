@@ -21,10 +21,70 @@ pub fn is_tauri() -> bool {
 
 pub async fn invoke_command(args: Value) -> CommandResult {
     if is_tauri() {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(media) = args
+            .get("command")
+            .and_then(|cmd| cmd.get("GetCachedMedia"))
+        {
+            return invoke_cached_media(&args, media).await;
+        }
         invoke::<CommandResult>("handle_command", &args).await
     } else {
         handle_command_web(args).await
     }
+}
+
+// tauri-sys stringifies replies before deserialization. Keep binary media in the
+// browser instead, passing only a short-lived object URL back to the image view.
+#[cfg(target_arch = "wasm32")]
+async fn invoke_cached_media(args: &Value, media: &Value) -> CommandResult {
+    use gilvave_core::dto::command::CommandResponse;
+    use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
+
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(catch, js_namespace = ["window", "__TAURI_INTERNALS__"], js_name = invoke)]
+        async fn invoke_raw(command: &str, args: JsValue) -> Result<JsValue, JsValue>;
+    }
+
+    let missing = CommandResult::Ok(CommandResponse::GetCachedMedia(None));
+    let Ok(request) = serde_wasm_bindgen::to_value(args) else {
+        return missing;
+    };
+    let Ok(reply) = invoke_raw("handle_command", request).await else {
+        return missing;
+    };
+    let bytes = match reply.dyn_into::<js_sys::ArrayBuffer>() {
+        Ok(bytes) => bytes,
+        // Other Tauri platforms send the existing JSON data URL response.
+        Err(json) => return serde_wasm_bindgen::from_value(json).unwrap_or(missing),
+    };
+    let name = media
+        .get("filename")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    CommandResult::Ok(CommandResponse::GetCachedMedia(image_object_url(
+        &bytes, name,
+    )))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn image_object_url(bytes: &js_sys::ArrayBuffer, name: &str) -> Option<String> {
+    let len = bytes.byte_length().min(12);
+    if len == 0 {
+        return None;
+    }
+    let mut header = [0; 12];
+    let prefix = header.get_mut(..len as usize)?;
+    js_sys::Uint8Array::new_with_byte_offset_and_length(bytes, 0, len).copy_to(prefix);
+    let (_, mime) = gilvave_core::files::detect_file_type(name, prefix);
+    let options = web_sys::BlobPropertyBag::new();
+    if mime.starts_with("image/") {
+        options.set_type(mime);
+    }
+    let parts = js_sys::Array::of1(bytes);
+    let blob = web_sys::Blob::new_with_buffer_source_sequence_and_options(&parts, &options).ok()?;
+    web_sys::Url::create_object_url_with_blob(&blob).ok()
 }
 
 #[rustfmt::skip]
@@ -86,6 +146,7 @@ async fn handle_command_web(args: Value) -> CommandResult {
         CommandArgs::WindowStartDragging => CommandResult::Ok(CommandResponse::WindowStartDragging),
         CommandArgs::GetCloseToTray => CommandResult::Ok(CommandResponse::GetCloseToTray(false)),
         CommandArgs::SetCloseToTray { .. } => CommandResult::Ok(CommandResponse::SetCloseToTray),
+        CommandArgs::SetWebviewMemoryTarget(_) => CommandResult::Ok(CommandResponse::SetWebviewMemoryTarget),
         CommandArgs::OpenDevTools => {
             // Remote third-party script injection without integrity pinning is disabled for security.
             CommandResult::Ok(CommandResponse::OpenDevTools)

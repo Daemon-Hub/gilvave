@@ -8,6 +8,7 @@ mod peel_corner;
 mod search;
 pub(crate) use search::MobileSearchButton;
 mod sync;
+mod voice_avatars;
 
 pub(crate) use header::header_server_view;
 pub(crate) use peel_corner::SidebarCornerPeel;
@@ -22,9 +23,10 @@ use sycamore::prelude::*;
 use gilvave_core::dto::{
     messages::MessageView,
     servers::{
-        MemberView, Server, ServerSmallPart,
+        Server, ServerSmallPart,
         channels::{ChannelType, ChannelView},
     },
+    users::profile::UserView,
 };
 
 use crate::components::{
@@ -51,8 +53,8 @@ use crate::components::{
     ui::icons::{CloseSmallIcon, HashIcon, HomeIcon},
 };
 
-#[component]
-pub fn HomePanel() -> View {
+#[component(inline_props)]
+pub fn HomePanel(initial_profile: Signal<Option<UserView>>) -> View {
     let screen_wrapper = use_context::<ScreenWrapper>();
     let is_home_screen: MaybeDyn<bool> = (move || screen_wrapper.is_home()).into();
 
@@ -66,6 +68,7 @@ pub fn HomePanel() -> View {
         is_muted: create_signal(false),
         is_deafened: create_signal(false),
         friends: create_signal(Vec::new()),
+        friends_loading: create_signal(true),
     };
     provide_context(user_profile);
 
@@ -93,6 +96,7 @@ pub fn HomePanel() -> View {
         emoji_pack: create_signal(EmojiPack::load_saved()),
         is_windowed_mode: create_signal(load_windowed_mode()),
         is_close_to_tray: create_signal(load_close_to_tray()),
+        memory_saver: crate::components::common::load_memory_saver().map(create_signal),
         is_show_greeting: create_signal(load_show_greeting()),
         is_show_quick_actions: create_signal(load_show_quick_actions()),
         is_theme_catalog_open: create_signal(false),
@@ -132,11 +136,11 @@ pub fn HomePanel() -> View {
     let server_context = ServerContext {
         current: create_signal::<Option<Server>>(None),
         list: create_signal::<Vec<ServerSmallPart>>(vec![]),
-        members: create_signal::<Vec<MemberView>>(vec![]),
+        members: create_signal(Vec::new()),
         online_users: create_signal::<std::collections::HashSet<gilvave_core::ids::UserId>>(
             std::collections::HashSet::new(),
         ),
-        known_avatars: create_signal::<std::collections::HashMap<gilvave_core::ids::UserId, String>>(
+        voice_avatars: create_signal::<std::collections::HashMap<gilvave_core::ids::UserId, String>>(
             std::collections::HashMap::new(),
         ),
     };
@@ -234,9 +238,35 @@ pub fn HomePanel() -> View {
         active_camera_capabilities: create_signal(None),
     };
     provide_context(voice_context);
+    voice_avatars::setup_voice_avatar_effect(server_context, voice_context);
+
+    if let Some(enabled) = ui_modal_context.memory_saver {
+        use gilvave_core::dto::command::{CommandArgs, WebviewMemoryTarget};
+
+        // Realtime media needs predictable latency even when the window is in the tray.
+        let target = create_selector(move || {
+            if enabled.get()
+                && voice_context.connection_status.get() == VoiceConnectionStatus::Disconnected
+                && ui_modal_context
+                    .active_fullscreen_video
+                    .with(Option::is_none)
+            {
+                WebviewMemoryTarget::Low
+            } else {
+                WebviewMemoryTarget::Normal
+            }
+        });
+        create_effect(move || {
+            let command = CommandArgs::SetWebviewMemoryTarget(target.get());
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ = crate::utils::invoke_command(command.to_json()).await;
+            });
+        });
+    }
 
     setup_home_session_and_gateway(
         screen_wrapper,
+        initial_profile,
         user_profile,
         ui_modal_context,
         server_context,
@@ -401,11 +431,13 @@ pub fn HomePanel() -> View {
                                 },
                             })
                         }
-                    } else {
+                    } else if screen_wrapper.is_home() {
                         view! {
                             HomeNavPanel()
                             HomeDashboard()
                         }
+                    } else {
+                        view! {}
                     })
                 }
             }

@@ -54,41 +54,32 @@ pub fn ChannelItem(channel_view: ChannelView) -> View {
     let channel_id = channel_view.id;
     let channel_type = channel_view.r#type;
     let is_voice = channel_type == ChannelType::VOICE;
-    let channel_signal = create_signal(channel_view);
 
     let context = use_context::<ChannelContext>();
     let voice_ctx = use_context::<VoiceContext>();
 
-    let is_active = create_memo(move || {
+    let is_active = create_selector(move || {
         context
             .current
             .with(|c| c.as_ref().is_some_and(|channel| channel.id == channel_id))
     });
 
     let channel_members = create_memo(move || {
+        if !is_voice {
+            return Vec::new();
+        }
         voice_ctx
             .channel_participants
             .with(|map| map.get(&channel_id).cloned().unwrap_or_default())
     });
 
-    let has_voice_members =
-        create_memo(move || is_voice && !channel_members.with(|m| m.is_empty()));
+    let has_voice_members = create_selector(move || !channel_members.with(Vec::is_empty));
 
     let on_click = move |_| {
-        let channel_item = channel_signal.get_clone();
-        let channel_item_id = channel_item.id;
-
-        let context = use_context::<ChannelContext>();
-        if let Some(prev) = context.current.with(|c| c.as_ref().cloned())
-            && prev.id == channel_item_id
-        {
+        if is_active.get_untracked() {
             return;
         }
-
-        web_sys::console::log_1(
-            &format!("[CHANNEL_ITEM] clicked channel: {channel_item_id}").into(),
-        );
-        context.current.set(Some(channel_item));
+        context.current.set(Some(channel_view.clone()));
     };
 
     view! {

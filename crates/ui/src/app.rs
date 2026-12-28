@@ -20,6 +20,7 @@ use crate::{
 pub fn App() -> View {
     let screen_wrapper = ScreenWrapper(create_signal(ActiveScreen::Loading));
     provide_context(screen_wrapper);
+    let initial_profile = create_signal(None);
 
     let is_initially_online = web_sys::window()
         .map(|w| w.navigator().on_line())
@@ -80,12 +81,13 @@ pub fn App() -> View {
     }
 
     // Subscribe to WebSocket gateway connectivity events
-    let mut gateway_rx = crate::gateway::handler::subscribe_gateway_events();
+    let mut gateway_rx = crate::gateway::handler::subscribe_connection_events();
     spawn_local_scoped(async move {
+        use crate::gateway::handler::ConnectionEvent;
         use futures_util::StreamExt;
         while let Some(event) = gateway_rx.next().await {
             match event {
-                crate::gateway::handler::GatewayEvent::Connected => {
+                ConnectionEvent::Connected => {
                     if connectivity.status.get() != NetworkStatus::Online {
                         connectivity.status.set(NetworkStatus::Connected);
                         gloo_timers::future::sleep(core::time::Duration::from_millis(1800)).await;
@@ -94,7 +96,7 @@ pub fn App() -> View {
                         }
                     }
                 }
-                crate::gateway::handler::GatewayEvent::Disconnected => {
+                ConnectionEvent::Disconnected => {
                     let is_browser_online = web_sys::window()
                         .map(|w| w.navigator().on_line())
                         .unwrap_or(true);
@@ -104,7 +106,6 @@ pub fn App() -> View {
                         connectivity.status.set(NetworkStatus::Offline);
                     }
                 }
-                _ => {}
             }
         }
     });
@@ -242,7 +243,8 @@ pub fn App() -> View {
         }
 
         match Api::get_profile().await {
-            Ok(_) => {
+            Ok(user) => {
+                initial_profile.set(Some(user));
                 screen_wrapper.set(ActiveScreen::Home);
             }
             Err(e) => {
@@ -288,7 +290,7 @@ pub fn App() -> View {
         main(on:contextmenu=on_global_context_menu) {
             AppHeader()
             AuthForm()
-            HomePanel()
+            HomePanel(initial_profile=initial_profile)
             AppContextMenu()
             NetworkStatusBadge()
         }

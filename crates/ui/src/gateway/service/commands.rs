@@ -31,11 +31,13 @@ impl WsService {
     }
 
     pub async fn join_channel(channel_id: ChannelId) -> Result<(), ErrorInfo> {
+        #[cfg(debug_assertions)]
         web_sys::console::log_1(
             &format!("[WS SERVICE] join_channel called: channel_id={channel_id}").into(),
         );
         match send_command(ServerSend::JoinChannel { channel_id }).await {
             Ok(()) => {
+                #[cfg(debug_assertions)]
                 web_sys::console::log_1(&"[WS SERVICE] unbounded_send JoinChannel OK".into());
                 Ok(())
             }
@@ -49,6 +51,7 @@ impl WsService {
     }
 
     pub async fn left_channel(channel_id: ChannelId) -> Result<(), ErrorInfo> {
+        #[cfg(debug_assertions)]
         web_sys::console::log_1(
             &format!("[WS SERVICE] left_channel called: channel_id={channel_id}").into(),
         );
@@ -56,6 +59,7 @@ impl WsService {
     }
 
     pub async fn server_online(server_id: ServerId) -> Result<(), ErrorInfo> {
+        #[cfg(debug_assertions)]
         web_sys::console::log_1(
             &format!("[WS SERVICE] server_online called: server_id={server_id}").into(),
         );
@@ -63,6 +67,7 @@ impl WsService {
     }
 
     pub async fn join_voice_channel(channel_id: ChannelId) -> Result<(), ErrorInfo> {
+        #[cfg(debug_assertions)]
         web_sys::console::log_1(
             &format!("[WS SERVICE] join_voice_channel: channel_id={channel_id}").into(),
         );
@@ -94,6 +99,7 @@ impl WsService {
     }
 
     pub async fn left_voice_channel(channel_id: ChannelId) -> Result<(), ErrorInfo> {
+        #[cfg(debug_assertions)]
         web_sys::console::log_1(
             &format!("[WS SERVICE] left_voice_channel: channel_id={channel_id}").into(),
         );
@@ -162,6 +168,7 @@ impl WsService {
     }
 
     pub async fn check_direct_channel(channel_id: ChannelId) -> Result<(), ErrorInfo> {
+        #[cfg(debug_assertions)]
         web_sys::console::log_1(
             &format!("[WS SERVICE] check_direct_channel called: channel_id={channel_id}").into(),
         );
@@ -201,6 +208,7 @@ impl WsService {
         channel_id: ChannelId,
         message_id: MessageId,
     ) -> Result<(), ErrorInfo> {
+        #[cfg(debug_assertions)]
         web_sys::console::log_1(
             &format!(
                 "[WS SERVICE] message_delete called: channel_id={channel_id}, message_id={message_id}"

@@ -12,10 +12,7 @@ use super::types::ContextMenuItem;
 use crate::components::common::{
     ChannelContext, ServerContext, UiModalContext, UserProfileContext,
 };
-use gilvave_core::{
-    dto::messages::MessageView,
-    ids::{ChannelId, MessageId, UserId},
-};
+use gilvave_core::ids::MessageId;
 
 #[allow(dead_code)]
 pub(crate) fn build_message_menu(
@@ -26,67 +23,31 @@ pub(crate) fn build_message_menu(
     channel_ctx: Option<&ChannelContext>,
     server_ctx: Option<&ServerContext>,
     user_ctx: Option<&UserProfileContext>,
-) -> Vec<ContextMenuItem> {
-    let mut items = Vec::new();
-
-    let msg_id_str = msg_el.get_attribute("data-message-id").unwrap_or_default();
-    let msg_content = msg_el
-        .get_attribute("data-message-content")
-        .unwrap_or_default();
-    let author_name = msg_el.get_attribute("data-author-name").unwrap_or_default();
-    let author_id_str = msg_el.get_attribute("data-author-id").unwrap_or_default();
-    let channel_id_str = msg_el.get_attribute("data-channel-id").unwrap_or_default();
-
-    let parsed_msg_id = MessageId::try_from(msg_id_str.as_str()).ok();
-    let parsed_author_id = UserId::try_from(author_id_str.as_str()).ok();
-    let parsed_channel_id = ChannelId::try_from(channel_id_str.as_str()).ok();
-
-    let is_author = if let (Some(u_ctx), Some(author_id)) = (user_ctx, parsed_author_id) {
-        u_ctx.user_id.with(|uid| uid.as_ref() == Some(&author_id))
-            || u_ctx
+) -> Option<Vec<ContextMenuItem>> {
+    let channel = *channel_ctx?;
+    let msg_id_str = msg_el.get_attribute("data-message-id")?;
+    let id = MessageId::try_from(msg_id_str.as_str()).ok()?;
+    let message = Rc::new(
+        channel
+            .messages
+            .with_untracked(|rows| rows.iter().find(|row| row.id == id).cloned())?,
+    );
+    let channel_id = message.channel_id;
+    let author_name = &message.author_name;
+    let author_id = message.author_id;
+    let is_author = user_ctx.is_some_and(|user| {
+        (author_id.is_some() && user.user_id.get_untracked() == author_id)
+            || user
                 .username
-                .with(|uname| !uname.is_empty() && uname == &author_name)
-    } else if let Some(u_ctx) = user_ctx {
-        u_ctx
-            .username
-            .with(|uname| !uname.is_empty() && uname == &author_name)
-    } else {
-        false
-    };
-
-    let found_message = channel_ctx.and_then(|c_ctx| {
-        parsed_msg_id.and_then(|m_id| {
-            c_ctx
-                .messages
-                .with(|msgs| msgs.iter().find(|m| m.id == m_id).cloned())
-        })
+                .with_untracked(|name| !name.is_empty() && name == author_name)
     });
-
-    let target_msg = found_message.or_else(|| {
-        parsed_msg_id
-            .zip(parsed_channel_id)
-            .map(|(id, channel_id)| MessageView {
-                id,
-                channel_id,
-                author_id: parsed_author_id,
-                author_name: author_name.clone(),
-                content: msg_content.clone(),
-                edited: false,
-                reply_to_id: None,
-                forwarded_from: None,
-                created_at: time::OffsetDateTime::now_utc(),
-                delivery: Default::default(),
-            })
-    });
-
-    let local = target_msg
-        .as_ref()
-        .is_some_and(|m| !m.delivery.is_confirmed());
-    let pending = target_msg.as_ref().is_some_and(|m| m.delivery.is_pending());
-    let target_msg = target_msg.filter(|_| !local);
+    let local = !message.delivery.is_confirmed();
+    let pending = message.delivery.is_pending();
+    let mut items = Vec::with_capacity(8);
 
     // 1) Ответить (Reply)
-    if let (Some(m_ctx), Some(target_msg)) = (modal_ctx, target_msg.clone()) {
+    if !local && let Some(m_ctx) = modal_ctx {
+        let target_msg = Rc::clone(&message);
         let replying_sig = m_ctx.replying_to;
         let editing_sig = m_ctx.editing_message;
         items.push(ContextMenuItem {
@@ -97,7 +58,7 @@ pub(crate) fn build_message_menu(
             separator_above: false,
             on_click: Rc::new(move || {
                 editing_sig.set(None);
-                replying_sig.set(Some(target_msg.clone()));
+                replying_sig.set(Some((*target_msg).clone()));
                 #[cfg(target_arch = "wasm32")]
                 if let Some(window) = web_sys::window()
                     && let Some(doc) = window.document()
@@ -111,13 +72,16 @@ pub(crate) fn build_message_menu(
     }
 
     // 2) Изменить (Edit) - only if author
-    if is_author && let (Some(m_ctx), Some(target_msg)) = (modal_ctx, target_msg.clone()) {
+    if is_author
+        && !local
+        && let Some(m_ctx) = modal_ctx
+    {
+        let target_msg = Rc::clone(&message);
         let editing_sig = m_ctx.editing_message;
         let replying_sig = m_ctx.replying_to;
         let draft_sig = m_ctx.draft_message;
         let pending_att_sig = m_ctx.pending_attachments;
         let pending_del_sig = m_ctx.pending_deleted_file_ids;
-        let edit_content = msg_content.clone();
         items.push(ContextMenuItem {
             label: "Изменить".to_string(),
             icon: "edit",
@@ -127,11 +91,11 @@ pub(crate) fn build_message_menu(
             on_click: Rc::new(move || {
                 replying_sig.set(None);
                 pending_del_sig.set(Vec::new());
-                editing_sig.set(Some(target_msg.clone()));
+                editing_sig.set(Some((*target_msg).clone()));
 
                 let (clean_text, parsed_attachments) =
                     crate::components::common::media::extract_attachments_from_markdown(
-                        &edit_content,
+                        &target_msg.content,
                     );
 
                 draft_sig.set(clean_text.clone());
@@ -156,7 +120,8 @@ pub(crate) fn build_message_menu(
     }
 
     // 3) Переслать (Forward)
-    if let (Some(m_ctx), Some(target_msg)) = (modal_ctx, target_msg) {
+    if !local && let Some(m_ctx) = modal_ctx {
+        let target_msg = Rc::clone(&message);
         let fwd_msg_sig = m_ctx.forwarding_message;
         let fwd_open_sig = m_ctx.is_forward_modal_open;
         items.push(ContextMenuItem {
@@ -166,20 +131,19 @@ pub(crate) fn build_message_menu(
             danger: false,
             separator_above: false,
             on_click: Rc::new(move || {
-                fwd_msg_sig.set(Some(target_msg.clone()));
+                fwd_msg_sig.set(Some((*target_msg).clone()));
                 fwd_open_sig.set(true);
             }),
         });
     }
 
     // 4) Добавить в друзья / Написать сообщение - if another user's message
-    if !is_author && let Some(target_uid) = parsed_author_id {
+    if !is_author && let Some(target_uid) = author_id {
         let is_friend = user_ctx.is_some_and(|u| {
             u.friends.with(|list| {
                 list.iter().any(|f| {
                     f.id == target_uid
-                        || (!author_name.is_empty()
-                            && f.username.eq_ignore_ascii_case(&author_name))
+                        || (!author_name.is_empty() && f.username.eq_ignore_ascii_case(author_name))
                 })
             })
         });
@@ -269,7 +233,7 @@ pub(crate) fn build_message_menu(
         }
     } else {
         let (_, atts) =
-            crate::components::common::media::extract_message_media_and_text(&msg_content);
+            crate::components::common::media::extract_message_media_and_text(&message.content);
         atts.into_iter().next().map(|a| match a {
             crate::components::common::media::ParsedAttachment::File { name, file_id, url } => (
                 name,
@@ -334,35 +298,30 @@ pub(crate) fn build_message_menu(
     }
 
     // 6) Копировать текст
-    let text_to_copy = if !selected_text.is_empty() {
-        selected_text.to_string()
-    } else {
-        msg_content.clone()
-    };
-
-    let t_copy = text_to_copy.clone();
+    let selected = (!selected_text.is_empty()).then(|| selected_text.to_owned());
     items.push(ContextMenuItem {
         label: "Копировать текст".to_string(),
         icon: "copy",
         shortcut: Some("Ctrl+C"),
         danger: false,
         separator_above: !items.is_empty(),
-        on_click: Rc::new(move || copy_to_clipboard(&t_copy)),
+        on_click: Rc::new(move || {
+            copy_to_clipboard(selected.as_deref().unwrap_or(&message.content))
+        }),
     });
 
     // 6) Копировать ID сообщения
-    let id_copy = msg_id_str.clone();
     items.push(ContextMenuItem {
         label: "Копировать ID сообщения".to_string(),
         icon: "info",
         shortcut: None,
         danger: false,
         separator_above: false,
-        on_click: Rc::new(move || copy_to_clipboard(&id_copy)),
+        on_click: Rc::new(move || copy_to_clipboard(&msg_id_str)),
     });
 
     // 7) Копировать ID автора
-    if let Some(a_id) = parsed_author_id {
+    if let Some(a_id) = author_id {
         let a_id_str = a_id.to_string();
         items.push(ContextMenuItem {
             label: "Копировать ID автора".to_string(),
@@ -375,11 +334,7 @@ pub(crate) fn build_message_menu(
     }
 
     // 8) Удалить (Delete) - only if author
-    if is_author
-        && !pending
-        && let (Some(m_id), Some(ch_id)) = (parsed_msg_id, parsed_channel_id)
-    {
-        let c_ctx_opt = channel_ctx.copied();
+    if is_author && !pending {
         items.push(ContextMenuItem {
             label: "Удалить".to_string(),
             icon: "trash",
@@ -388,18 +343,16 @@ pub(crate) fn build_message_menu(
             separator_above: !items.is_empty(),
             on_click: Rc::new(move || {
                 if local {
-                    if let Some(c_ctx) = c_ctx_opt {
-                        c_ctx.messages.update(|list| list.retain(|m| m.id != m_id));
-                    }
+                    channel.messages.update(|list| list.retain(|m| m.id != id));
                 } else {
                     wasm_bindgen_futures::spawn_local(async move {
-                        let _ =
-                            crate::gateway::service::WsService::message_delete(ch_id, m_id).await;
+                        let _ = crate::gateway::service::WsService::message_delete(channel_id, id)
+                            .await;
                     });
                 }
             }),
         });
     }
 
-    items
+    Some(items)
 }

@@ -9,8 +9,12 @@
     @include flex-col;
     flex-shrink: 0;
     overflow-y: auto;
+    overflow-anchor: none;
     padding: 16px 8px;
     @include scrollbar(4px, $color-white-alpha-10);
+
+    .member-item { height: var(--member-height); }
+    .windowed-members .member-item { animation: none; }
 
     @include respond-to(lg) {
         width: 200px;
@@ -24,6 +28,7 @@
 
 // ─── Role / online section ────────────────────────────────────────────────────
 .panel-section {
+    flex-shrink: 0;
     margin-bottom: 20px;
 
     h3 {

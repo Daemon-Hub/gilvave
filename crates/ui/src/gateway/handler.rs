@@ -1,9 +1,6 @@
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gilvave_core::uuid::Uuid;
-use std::{
-    cell::RefCell,
-    sync::{Arc, LazyLock, Mutex},
-};
+use std::cell::RefCell;
 
 use gilvave_core::{
     dto::{
@@ -19,8 +16,7 @@ use gilvave_core::{
 
 #[derive(Debug)]
 pub enum ChatEvent {
-    Connected,
-    Disconnected,
+    Connection(ConnectionEvent),
     DirectChannelStatus {
         channel_id: ChannelId,
         exists: bool,
@@ -57,10 +53,12 @@ pub enum ChatEvent {
     },
 }
 
-// Only the active text channel or DM owns a feed. Move pages straight into that
-// receiver instead of cloning the entire history for every presence/voice listener.
+// The app, signed-in workspace and current chat each own one receiver. Keep large
+// presence lists, voice payloads and history pages out of the other queues.
 thread_local! {
     static CHAT: RefCell<Option<UnboundedSender<ChatEvent>>> = const { RefCell::new(None) };
+    static WORKSPACE: RefCell<Option<UnboundedSender<GatewayEvent>>> = const { RefCell::new(None) };
+    static CONNECTION: RefCell<Option<UnboundedSender<ConnectionEvent>>> = const { RefCell::new(None) };
 }
 
 pub fn subscribe_chat_events() -> UnboundedReceiver<ChatEvent> {
@@ -77,10 +75,15 @@ fn dispatch_chat_event(event: ChatEvent) {
     });
 }
 
-#[derive(Clone, Debug)]
-pub enum GatewayEvent {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectionEvent {
     Connected,
     Disconnected,
+}
+
+#[derive(Debug)]
+pub enum GatewayEvent {
+    Connection(ConnectionEvent),
     ServerOnline {
         server_id: ServerId,
         online_users: Vec<UserId>,
@@ -144,41 +147,50 @@ pub enum GatewayEvent {
     },
 }
 
-static SUBSCRIBERS: LazyLock<Arc<Mutex<Vec<UnboundedSender<GatewayEvent>>>>> =
-    LazyLock::new(|| Arc::new(Mutex::new(Vec::new())));
+pub fn subscribe_connection_events() -> UnboundedReceiver<ConnectionEvent> {
+    let (tx, rx) = unbounded();
+    CONNECTION.set(Some(tx));
+    rx
+}
 
 pub fn subscribe_gateway_events() -> UnboundedReceiver<GatewayEvent> {
     let (tx, rx) = unbounded();
-    if let Ok(mut subs) = SUBSCRIBERS.lock() {
-        subs.push(tx);
-    }
+    WORKSPACE.set(Some(tx));
     rx
 }
 
 pub fn dispatch_gateway_event(event: GatewayEvent) {
-    match event {
-        GatewayEvent::Connected => dispatch_chat_event(ChatEvent::Connected),
-        GatewayEvent::Disconnected => dispatch_chat_event(ChatEvent::Disconnected),
-        _ => {}
+    if let GatewayEvent::Connection(change) = event {
+        dispatch_chat_event(ChatEvent::Connection(change));
+        CONNECTION.with_borrow(|sender| {
+            if let Some(sender) = sender {
+                let _ = sender.unbounded_send(change);
+            }
+        });
     }
-    if let Ok(mut subs) = SUBSCRIBERS.lock() {
-        subs.retain(|tx| tx.unbounded_send(event.clone()).is_ok());
-    }
+    WORKSPACE.with_borrow(|sender| {
+        if let Some(sender) = sender {
+            let _ = sender.unbounded_send(event);
+        }
+    });
 }
 
 pub async fn handle(text: &str) {
     match serde_json::from_str::<ServerRecieve>(text) {
         Ok(msg) => match msg {
             ServerRecieve::HeartbeatAck => {
+                #[cfg(debug_assertions)]
                 web_sys::console::log_1(&"[WS] HeartbeatAck".into());
             }
             ServerRecieve::Hello => {
+                #[cfg(debug_assertions)]
                 web_sys::console::log_1(&"[WS] Hello received".into());
             }
             ServerRecieve::Error { message } => {
                 web_sys::console::error_1(&format!("[WS] Server error: {message}").into());
             }
             ServerRecieve::JoinSuccess => {
+                #[cfg(debug_assertions)]
                 web_sys::console::log_1(&"[WS] JoinSuccess received".into());
             }
             ServerRecieve::DirectChannelStatus { channel_id, exists } => {
@@ -270,6 +282,7 @@ pub async fn handle(text: &str) {
                 server_id,
                 online_users,
             } => {
+                #[cfg(debug_assertions)]
                 web_sys::console::log_1(
                     &format!(
                         "[WS] ServerOnline received for server_id={server_id}, count={}",
@@ -283,10 +296,12 @@ pub async fn handle(text: &str) {
                 });
             }
             ServerRecieve::UserOnline { user_id } => {
+                #[cfg(debug_assertions)]
                 web_sys::console::log_1(&format!("[WS] UserOnline received: {user_id}").into());
                 dispatch_gateway_event(GatewayEvent::UserOnline { user_id });
             }
             ServerRecieve::UserOffline { user_id } => {
+                #[cfg(debug_assertions)]
                 web_sys::console::log_1(&format!("[WS] UserOffline received: {user_id}").into());
                 dispatch_gateway_event(GatewayEvent::UserOffline { user_id });
             }
@@ -294,6 +309,7 @@ pub async fn handle(text: &str) {
                 channel_id,
                 participants,
             } => {
+                #[cfg(debug_assertions)]
                 web_sys::console::log_1(
                     &format!(
                         "[WS] VoiceRoomJoined received for channel_id={channel_id}, count={}",
@@ -310,6 +326,7 @@ pub async fn handle(text: &str) {
                 channel_id,
                 participant,
             } => {
+                #[cfg(debug_assertions)]
                 web_sys::console::log_1(
                     &format!(
                         "[WS] VoiceParticipantJoined received for channel_id={channel_id}, user_id={}",
@@ -326,6 +343,7 @@ pub async fn handle(text: &str) {
                 channel_id,
                 user_id,
             } => {
+                #[cfg(debug_assertions)]
                 web_sys::console::log_1(
                     &format!(
                         "[WS] VoiceParticipantLeft received for channel_id={channel_id}, user_id={user_id}"
@@ -346,6 +364,7 @@ pub async fn handle(text: &str) {
                 is_muted,
                 is_deafened,
             } => {
+                #[cfg(debug_assertions)]
                 web_sys::console::log_1(
                     &format!(
                         "[WS] VoiceStateUpdate received: channel_id={channel_id}, user_id={user_id}, muted={is_muted}, deafened={is_deafened}"
@@ -360,6 +379,7 @@ pub async fn handle(text: &str) {
                 });
             }
             ServerRecieve::VoiceSignal { channel_id, signal } => {
+                #[cfg(debug_assertions)]
                 web_sys::console::log_1(
                     &format!("[WS] VoiceSignal received for channel_id={channel_id}").into(),
                 );
@@ -424,6 +444,37 @@ pub async fn handle(text: &str) {
         },
         Err(e) => {
             web_sys::console::error_1(&format!("[WS] parse ServerRecieve error: {e}").into());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_session_replaces_the_previous_receiver_and_only_shares_connection_changes() {
+        let mut app = subscribe_connection_events();
+        let mut previous = subscribe_gateway_events();
+        let mut signed_in = subscribe_gateway_events();
+        let mut chat = subscribe_chat_events();
+        let id = UserId::new();
+        dispatch_gateway_event(GatewayEvent::UserOnline { user_id: id });
+        assert!(previous.try_recv().is_err());
+        assert!(
+            matches!(signed_in.try_recv(), Ok(GatewayEvent::UserOnline { user_id }) if user_id == id)
+        );
+        assert!(app.try_recv().is_err());
+        assert!(chat.try_recv().is_err());
+        for change in [ConnectionEvent::Disconnected, ConnectionEvent::Connected] {
+            dispatch_gateway_event(GatewayEvent::Connection(change));
+            assert!(matches!(app.try_recv(), Ok(received) if received == change));
+            assert!(
+                matches!(chat.try_recv(), Ok(ChatEvent::Connection(received)) if received == change)
+            );
+            assert!(
+                matches!(signed_in.try_recv(), Ok(GatewayEvent::Connection(received)) if received == change)
+            );
         }
     }
 }

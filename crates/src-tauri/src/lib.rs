@@ -164,6 +164,40 @@ pub fn build_http_client(
 }
 
 #[cfg(target_os = "windows")]
+fn configure_webview_memory(
+    window: &tauri::WebviewWindow,
+    target: gilvave_core::dto::command::WebviewMemoryTarget,
+) {
+    use gilvave_core::dto::command::WebviewMemoryTarget;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+        ICoreWebView2_19,
+    };
+    use windows_core::Interface;
+
+    let level = match target {
+        WebviewMemoryTarget::Low => COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        WebviewMemoryTarget::Normal => COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    if let Err(err) = window.with_webview(move |view| {
+        // SAFETY: Tauri runs this callback on the WebView2 UI thread. Both COM
+        // interfaces stay on that thread and are released before it returns.
+        #[expect(unsafe_code, reason = "WebView2 exposes the memory target through COM")]
+        let result = unsafe {
+            view.controller()
+                .CoreWebView2()
+                .and_then(|webview| webview.cast::<ICoreWebView2_19>())
+                .and_then(|webview| webview.SetMemoryUsageTargetLevel(level))
+        };
+        if let Err(err) = result {
+            tracing::debug!(?err, "WebView2 retained its default memory target");
+        }
+    }) {
+        tracing::warn!(?err, "Could not configure the WebView2 memory target");
+    }
+}
+
+#[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 fn setup_windows_app_id() {
     use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;

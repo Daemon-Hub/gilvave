@@ -119,7 +119,7 @@
     }
 
     .hero-decoration {
-        font-size: 48px;
+        display: block;
         opacity: 0.9;
         filter: $filter-hero-decor;
         animation: floatDecor 3s ease-in-out infinite alternate;
@@ -128,9 +128,8 @@
         pointer-events: none;
         user-select: none;
 
-        object {
-            display: block;
-            pointer-events: none;
+        :root[data-webview2] & {
+            animation: none;
         }
 
         @include respond-to(md) {

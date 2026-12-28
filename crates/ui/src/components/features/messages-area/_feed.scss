@@ -14,6 +14,15 @@
     &:hover, &:focus-visible { background: $color-bg-panel-hover; }
 }
 
+:root[data-webview2] .messages-list {
+    contain: layout paint style;
+}
+
+// A second coat would darken translucent custom panels.
+:root[data-webview2]:not(:has(> #gilvave-custom-theme:not(:empty))) .messages-list {
+    background: $color-bg-panel;
+}
+
 .messages-list {
     flex: 1;
     overflow-y: auto;

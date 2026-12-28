@@ -128,15 +128,9 @@ pub fn ProfileTab(draft: ProfileDraft, dirty: ReadSignal<bool>) -> View {
                     user.apply_profile(&updated);
                     servers.members.update(|members| {
                         if let Some(me) = members.iter_mut().find(|m| m.user_id == uid) {
+                            let me = std::rc::Rc::make_mut(me);
                             me.username.clone_from(&updated.username);
                             updated.avatar().clone_into(&mut me.avatar);
-                        }
-                    });
-                    servers.known_avatars.update(|map| {
-                        if updated.avatar().is_empty() {
-                            map.remove(&uid);
-                        } else {
-                            map.insert(uid, updated.avatar().to_owned());
                         }
                     });
                     show_toast(&modal, false, "Профиль обновлён".into());

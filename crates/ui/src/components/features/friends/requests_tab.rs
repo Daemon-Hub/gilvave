@@ -10,7 +10,7 @@ use sycamore::prelude::*;
 
 pub(crate) fn view_requests<F1, F2>(
     requests_signal: Signal<FriendRequestsList>,
-    is_loading: Signal<bool>,
+    is_loading: ReadSignal<bool>,
     on_accept: F1,
     on_decline: F2,
 ) -> View

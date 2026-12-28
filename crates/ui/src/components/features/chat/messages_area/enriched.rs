@@ -22,7 +22,7 @@ pub(super) struct Avatars {
 
 impl Avatars {
     pub fn new(
-        members: &[MemberView],
+        members: &[Rc<MemberView>],
         friends: &[FriendView],
         me: Option<UserId>,
         username: &str,
@@ -75,7 +75,6 @@ pub struct RowKey {
     revision: u64,
     pub avatar_url: Option<Rc<str>>,
     pub is_first: bool,
-    pub is_last: bool,
     pub date_divider: Option<Rc<str>>,
     pub is_unread_divider: bool,
 }
@@ -97,9 +96,6 @@ pub(super) fn compute_enriched_messages(
                     || prev.author_name != msg.author_name
                     || msg.created_at - prev.created_at > time::Duration::minutes(5)
             });
-        if let Some(last) = rows.last_mut() {
-            last.key.is_last = is_first;
-        }
         let mut revision = DefaultHasher::new();
         msg.hash(&mut revision);
         rows.push(EnrichedMessage {
@@ -107,9 +103,12 @@ pub(super) fn compute_enriched_messages(
             key: RowKey {
                 id: msg.id,
                 revision: revision.finish(),
-                avatar_url: avatars.for_author(msg),
+                avatar_url: if is_first {
+                    avatars.for_author(msg)
+                } else {
+                    None
+                },
                 is_first,
-                is_last: true,
                 date_divider: new_day.then(|| format_date_divider(date).into()),
                 is_unread_divider: unread_marker == Some(msg.id),
             },
@@ -117,4 +116,42 @@ pub(super) fn compute_enriched_messages(
         previous = Some((msg, date));
     }
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gilvave_core::ids::ChannelId;
+
+    #[test]
+    fn appending_to_a_group_keeps_the_previous_attachment_mounted() {
+        let avatars = Avatars::default();
+        let video = MessageView {
+            id: MessageId::new(),
+            channel_id: ChannelId::new(),
+            author_id: Some(UserId::new()),
+            author_name: "Alice".into(),
+            content: "![clip](https://example.org/clip.webm)".into(),
+            edited: false,
+            reply_to_id: None,
+            forwarded_from: None,
+            created_at: time::OffsetDateTime::UNIX_EPOCH,
+            delivery: Default::default(),
+        };
+        let next = MessageView {
+            id: MessageId::new(),
+            content: "caption".into(),
+            ..video.clone()
+        };
+        let mut messages = [video, next];
+        let before = compute_enriched_messages(&messages[..1], &avatars, None);
+        let after = compute_enriched_messages(&messages, &avatars, Some(messages[1].id));
+        assert!(before[0].key == after[0].key);
+        assert!(after[1].key.is_unread_divider);
+        assert!(!after[1].key.is_first);
+
+        messages[0].content = "updated".into();
+        let edited = compute_enriched_messages(&messages, &avatars, None);
+        assert!(before[0].key != edited[0].key);
+    }
 }

@@ -1,6 +1,6 @@
 use crate::{
     components::{
-        common::{ChannelContext, UiModalContext, UserProfileContext},
+        common::{ChannelContext, EmojiPack, UiModalContext, UserProfileContext},
         ui::markdown::render_chat_markdown,
     },
     utils::to_local_datetime,
@@ -9,8 +9,8 @@ use gilvave_core::{
     dto::messages::{Delivery, MessageView},
     validation::MESSAGE_COLLAPSE_CHARS,
 };
+use std::borrow::Cow;
 use sycamore::prelude::*;
-use wasm_bindgen::JsCast;
 
 #[inline]
 fn visible_text_len(s: &str) -> usize {
@@ -87,29 +87,70 @@ fn truncate_preserving_emoji_tags(s: &str, max_visible: usize) -> String {
     out
 }
 
+fn markdown_view(html: String) -> View {
+    let el = sycamore::web::tags::div()
+        .class("message-markdown-content")
+        .dangerously_set_inner_html(Cow::Owned(html));
+    View::from(el)
+}
+
+fn message_text(text: Cow<'_, str>, pack: Signal<EmojiPack>) -> (View, View) {
+    if text.is_empty() {
+        return (view! {}, view! {});
+    }
+    if text.len() > MESSAGE_COLLAPSE_CHARS && visible_text_len(&text) > MESSAGE_COLLAPSE_CHARS {
+        let mut prefix = truncate_preserving_emoji_tags(&text, MESSAGE_COLLAPSE_CHARS);
+        prefix.push('…');
+        let full = text.into_owned();
+        let expanded = create_signal(false);
+        let body = move || {
+            let visible = if expanded.get() { &full } else { &prefix };
+            markdown_view(render_chat_markdown(visible, pack.get()))
+        };
+        let toggle = view! {
+            button(
+                class="message-read-more-btn",
+                r#type="button",
+                on:click=move |_| expanded.set(!expanded.get()),
+            ) {
+                (if expanded.get() { "Свернуть" } else { "Далее" })
+            }
+        };
+        return (view! { (body) }, toggle);
+    }
+
+    // Only rows with rendered emoji depend on the pack preference. Other rows
+    // can release their source text as soon as the DOM has been populated.
+    let html = render_chat_markdown(&text, pack.get_untracked());
+    if !html.contains("chat-inline-emoji") {
+        return (markdown_view(html), view! {});
+    }
+    let text = text.into_owned();
+    let initial = std::cell::Cell::new(Some(html));
+    let body = move || {
+        let pack = pack.get();
+        markdown_view(
+            initial
+                .take()
+                .unwrap_or_else(|| render_chat_markdown(&text, pack)),
+        )
+    };
+    (view! { (body) }, view! {})
+}
+
 const TIME_FORMAT: &[time::format_description::FormatItem<'static>] =
     time::macros::format_description!("[hour]:[minute]");
 
 #[component(inline_props)]
-pub fn MessageItem(
-    message_view: MessageView,
-    avatar_url: String,
-    is_first_in_group: bool,
-    is_last_in_group: bool,
-) -> View {
+pub fn MessageItem(message_view: MessageView, avatar_url: String, is_first_in_group: bool) -> View {
     let local_dt = to_local_datetime(message_view.created_at);
     let formatted_timestamp = local_dt.format(TIME_FORMAT).unwrap_or_default();
 
-    let mut class_list = String::from("message");
-    if !is_first_in_group {
-        class_list.push_str(" chained");
-    }
-    if is_first_in_group {
-        class_list.push_str(" group-first");
-    }
-    if is_last_in_group {
-        class_list.push_str(" group-last");
-    }
+    let mut class_list = String::from(if is_first_in_group {
+        "message group-first"
+    } else {
+        "message chained"
+    });
     let delivery = message_view.delivery;
     if delivery.is_pending() {
         class_list.push_str(" is-pending");
@@ -158,20 +199,16 @@ pub fn MessageItem(
         }
     };
 
-    let author_name = message_view.author_name.clone();
-    let author_name_attr = author_name.clone();
-    let author_id_attr = message_view
-        .author_id
-        .map(|id| id.to_string())
-        .unwrap_or_default();
-
     let avatar_node = if is_first_in_group {
-        let a_id = author_id_attr.clone();
-        let a_name = author_name_attr.clone();
+        let a_id = message_view
+            .author_id
+            .map(|id| id.to_string())
+            .unwrap_or_default();
+        let a_name = message_view.author_name.clone();
         if !avatar_url.is_empty() {
             view! {
                 div(class="message-avatar", data-user-id=a_id, data-username=a_name) {
-                    img(class="message-avatar-img", src=avatar_url, alt="")
+                    img(class="message-avatar-img", loading="lazy", decoding="async", src=avatar_url, alt="")
                 }
             }
         } else {
@@ -189,22 +226,21 @@ pub fn MessageItem(
             }
         }
     } else {
-        view! {
-            div(class="message-avatar-spacer")
-        }
-    };
-
-    let edited_badge = if message_view.edited {
-        view! {
-            span(class="message-edited-badge") { "(ред.)" }
-        }
-    } else {
         view! {}
     };
 
     let (header_node, chained_node) = if is_first_in_group {
-        let h_id = author_id_attr.clone();
-        let h_name = author_name_attr.clone();
+        let h_id = message_view
+            .author_id
+            .map(|id| id.to_string())
+            .unwrap_or_default();
+        let h_name = message_view.author_name.clone();
+        let author_name = message_view.author_name.clone();
+        let edited_badge = if message_view.edited {
+            view! { span(class="message-edited-badge") { "(ред.)" } }
+        } else {
+            view! {}
+        };
         (
             view! {
                 div(class="message-header", data-user-id=h_id, data-username=h_name) {
@@ -237,13 +273,7 @@ pub fn MessageItem(
 
     let (clean_text, attachments) =
         crate::components::common::media::extract_message_media_and_text(&message_view.content);
-    let is_long = visible_text_len(&clean_text) > MESSAGE_COLLAPSE_CHARS;
-    let truncated = is_long.then(|| {
-        let mut prefix = truncate_preserving_emoji_tags(&clean_text, MESSAGE_COLLAPSE_CHARS);
-        prefix.push('…');
-        prefix
-    });
-    let is_expanded = create_signal(false);
+    let (body, toggle) = message_text(clean_text, modal_context.emoji_pack);
 
     let reply_view = if let Some(reply_id) = message_view.reply_to_id {
         let channel = use_context::<ChannelContext>();
@@ -305,45 +335,6 @@ pub fn MessageItem(
         view! {}
     };
 
-    let on_bubble_click = move |e: web_sys::MouseEvent| {
-        if let Some(target) = e.target()
-            && let Ok(el) = target.dyn_into::<web_sys::HtmlElement>()
-        {
-            if let Ok(img) = el.clone().dyn_into::<web_sys::HtmlImageElement>()
-                && !img.class_list().contains("chat-inline-emoji")
-            {
-                e.stop_propagation();
-                modal_context
-                    .lightbox_image
-                    .set(Some((img.src(), img.alt())));
-                return;
-            }
-            if let Some(img_el) = el
-                .closest(".chat-message-image, .chat-media-wrapper, img")
-                .ok()
-                .flatten()
-            {
-                if let Ok(img) = img_el.clone().dyn_into::<web_sys::HtmlImageElement>()
-                    && !img.class_list().contains("chat-inline-emoji")
-                {
-                    e.stop_propagation();
-                    modal_context
-                        .lightbox_image
-                        .set(Some((img.src(), img.alt())));
-                } else if let Ok(wrap) = img_el.dyn_into::<web_sys::HtmlElement>()
-                    && let Some(found_img) = wrap.query_selector("img").ok().flatten()
-                    && let Ok(img) = found_img.dyn_into::<web_sys::HtmlImageElement>()
-                    && !img.class_list().contains("chat-inline-emoji")
-                {
-                    e.stop_propagation();
-                    modal_context
-                        .lightbox_image
-                        .set(Some((img.src(), img.alt())));
-                }
-            }
-        }
-    };
-
     let delivery_notice = match delivery {
         Delivery::Unconfirmed => view! {
             div(class="delivery-notice", role="status") { "Сервер не подтвердил доставку" }
@@ -383,54 +374,16 @@ pub fn MessageItem(
         div(
             class=class_list,
             data-message-id=message_view.id.to_string(),
-            data-message-content=message_view.content,
-            data-author-name=author_name_attr,
-            data-author-id=message_view.author_id.map(|id| id.to_string()).unwrap_or_default(),
-            data-channel-id=message_view.channel_id.to_string(),
         ) {
             (avatar_node)
             div(class="message-body") {
                 (forward_node)
                 (reply_view)
                 (header_node)
-                div(class="message-bubble", on:click=on_bubble_click) {
-                    (move || {
-                        let default_pack = modal_context.emoji_pack.get();
-                        let text = match &truncated {
-                            Some(prefix) if !is_expanded.get() => prefix.as_str(),
-                            _ => clean_text.as_str(),
-                        };
-                        if !text.is_empty() {
-                            let html_str = render_chat_markdown(text, default_pack);
-                            let el = sycamore::web::tags::div()
-                                .class("message-markdown-content")
-                                .dangerously_set_inner_html(std::borrow::Cow::Owned(html_str));
-                            View::from(el)
-                        } else {
-                            view! {}
-                        }
-                    })
+                div(class="message-bubble") {
+                    (body)
                     (attachment_view)
-                    (if is_long {
-                        let toggle_label = move || {
-                            if is_expanded.get() {
-                                "Свернуть"
-                            } else {
-                                "Далее"
-                            }
-                        };
-                        view! {
-                            button(
-                                class="message-read-more-btn",
-                                r#type="button",
-                                on:click=move |_| is_expanded.set(!is_expanded.get()),
-                            ) {
-                                (toggle_label)
-                            }
-                        }
-                    } else {
-                        view! {}
-                    })
+                    (toggle)
                     (chained_node)
                 }
                 (delivery_notice)

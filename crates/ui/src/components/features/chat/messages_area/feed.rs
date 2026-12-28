@@ -1,10 +1,14 @@
 //! Scrollable message list feed with keyed message views, date dividers, and unread dividers.
 
 use sycamore::prelude::*;
+use wasm_bindgen::JsCast;
 
 use super::enriched::EnrichedMessage;
 use super::header::WelcomeMessage;
-use crate::components::features::chat::message_item::MessageItem;
+use crate::components::{
+    common::{ChannelContext, UiModalContext},
+    features::chat::message_item::MessageItem,
+};
 
 #[component(inline_props)]
 pub fn MessagesFeed<F>(
@@ -17,7 +21,17 @@ pub fn MessagesFeed<F>(
 where
     F: Fn(web_sys::Event) + 'static,
 {
-    let channel_context = use_context::<crate::components::common::ChannelContext>();
+    let channel_context = use_context::<ChannelContext>();
+    let lightbox = use_context::<UiModalContext>().lightbox_image;
+    let on_image_click = move |event: web_sys::MouseEvent| {
+        if let Some(target) = event.target()
+            && let Ok(image) = target.dyn_into::<web_sys::HtmlImageElement>()
+            && image.class_list().contains("chat-message-image")
+        {
+            event.stop_propagation();
+            lightbox.set(Some((image.src(), image.alt())));
+        }
+    };
 
     let is_uncreated_direct = create_selector(move || {
         let is_dm = channel_name.with(|n| n.starts_with('@'));
@@ -27,7 +41,7 @@ where
     });
 
     view! {
-        div(class="messages-list", r#ref=container, on:scroll=on_scroll) {
+        div(class="messages-list", r#ref=container, on:scroll=on_scroll, on:click=on_image_click) {
             (move || if is_uncreated_direct.get() {
                 view! {
                     div(class="direct-uncreated-center") {
@@ -92,7 +106,6 @@ where
                                     message_view=message,
                                     avatar_url=em.avatar_url.as_deref().unwrap_or_default().to_owned(),
                                     is_first_in_group=em.is_first,
-                                    is_last_in_group=em.is_last,
                                 )
                             }
                         },

@@ -37,9 +37,7 @@ main {
     align-items: center;
 }
 
-// ─── High-Performance Aurora Glow Background ────────────────────────────────
-// Uses pure GPU layer compositing (transform: translate3d) with native radial
-// gradients. Visible through window gaps in windowed mode. GPU load: ~0.2-0.6%.
+// The aurora shows through the margins around the windowed workspace.
 .bg-aurora {
     position: fixed;
     inset: 0;
@@ -84,6 +82,36 @@ main {
         background: var(--gradient-aurora-orb-3);
         opacity: 0.32;
         animation: pathAmberOrb 20s ease-in-out infinite;
+    }
+}
+
+// Paint the glows once in WebView2 instead of retaining three oversized layers.
+:root[data-webview2] .bg-aurora {
+    position: absolute;
+
+    .aurora-orb {
+        animation: none;
+    }
+
+    .aurora-cyan {
+        top: -25%;
+        left: -4%;
+        width: min(730px, 64vw);
+        height: min(730px, 64vw);
+    }
+
+    .aurora-violet {
+        top: -10%;
+        right: -14%;
+        width: min(770px, 68vw);
+        height: min(770px, 68vw);
+    }
+
+    .aurora-amber {
+        bottom: -36%;
+        margin-left: max(-390px, -35vw);
+        width: min(780px, 70vw);
+        height: min(780px, 70vw);
     }
 }
 

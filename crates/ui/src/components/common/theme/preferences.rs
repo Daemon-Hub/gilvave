@@ -5,6 +5,28 @@ use super::{
     STORAGE_KEY_WINDOWED_MODE, STORAGE_KEY_WRAP_MARKDOWN,
 };
 
+const MEMORY_SAVER_KEY: &str = "gilvave_webview2_memory_saver";
+
+pub fn load_memory_saver() -> Option<bool> {
+    let window = web_sys::window()?;
+    let root = window.document()?.document_element()?;
+    if !root.has_attribute("data-webview2") {
+        return None;
+    }
+    let saved = window
+        .local_storage()
+        .ok()
+        .flatten()
+        .and_then(|storage| storage.get_item(MEMORY_SAVER_KEY).ok().flatten());
+    Some(saved.as_deref() != Some("false"))
+}
+
+pub fn save_memory_saver(enabled: bool) {
+    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = storage.set_item(MEMORY_SAVER_KEY, if enabled { "true" } else { "false" });
+    }
+}
+
 pub fn load_close_to_tray() -> bool {
     if crate::components::common::is_mobile_device() {
         return false;

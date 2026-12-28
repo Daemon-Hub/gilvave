@@ -16,15 +16,19 @@
     border: 1px solid $color-border-container;
     overflow: hidden;
     box-shadow: $shadow-container;
-    opacity: 0;
-    transform: scale(0);
-    pointer-events: none;
+
+    // main already fills the viewport. A fixed panel can force a second full-size texture.
+    :root[data-webview2] & {
+        position: absolute;
+    }
 
     &.active {
         display: flex;
         flex-direction: row;
-        pointer-events: auto;
-        animation: homeExpand 0.8s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+
+        :root:not([data-webview2]) & {
+            animation: homeExpand 0.8s cubic-bezier(0.4, 0, 0.2, 1);
+        }
     }
 
     // Tablet

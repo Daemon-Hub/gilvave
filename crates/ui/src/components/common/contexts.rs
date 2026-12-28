@@ -1,4 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 use sycamore::prelude::*;
 
 use gilvave_core::{
@@ -119,9 +122,9 @@ impl ChannelContext {
 pub struct ServerContext {
     pub current: Signal<Option<Server>>,
     pub list: Signal<Vec<ServerSmallPart>>,
-    pub members: Signal<Vec<MemberView>>,
+    pub members: Signal<Vec<Rc<MemberView>>>,
     pub online_users: Signal<HashSet<UserId>>,
-    pub known_avatars: Signal<HashMap<UserId, String>>,
+    pub voice_avatars: Signal<HashMap<UserId, String>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -173,6 +176,7 @@ pub struct UserProfileContext {
     pub is_muted: Signal<bool>,
     pub is_deafened: Signal<bool>,
     pub friends: Signal<Vec<FriendView>>,
+    pub friends_loading: Signal<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -258,6 +262,7 @@ pub struct UiModalContext {
     pub emoji_pack: Signal<EmojiPack>,
     pub is_windowed_mode: Signal<bool>,
     pub is_close_to_tray: Signal<bool>,
+    pub memory_saver: Option<Signal<bool>>,
     pub is_show_greeting: Signal<bool>,
     pub is_show_quick_actions: Signal<bool>,
     pub is_theme_catalog_open: Signal<bool>,

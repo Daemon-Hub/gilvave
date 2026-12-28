@@ -9,10 +9,7 @@ pub fn resolve_user_avatar(
     server_context: ServerContext,
 ) -> String {
     if user_profile.user_id.get() == Some(user_id) {
-        let my_avatar = user_profile.avatar.get_clone();
-        if !my_avatar.is_empty() {
-            return my_avatar;
-        }
+        return user_profile.avatar.get_clone();
     }
 
     if let Some(avatar) = server_context.members.with(|members| {
@@ -34,7 +31,7 @@ pub fn resolve_user_avatar(
     }
 
     server_context
-        .known_avatars
+        .voice_avatars
         .with(|avatars| avatars.get(&user_id).cloned().unwrap_or_default())
 }
 
@@ -130,4 +127,51 @@ pub fn is_mobile_device() -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::HashMap, rc::Rc};
+
+    use gilvave_core::dto::servers::MemberView;
+
+    use super::*;
+
+    #[test]
+    fn removing_own_avatar_does_not_restore_an_old_voice_fallback() {
+        create_root(|| {
+            let id = UserId::from(gilvave_core::uuid::Uuid::from_u128(1));
+            let avatar = create_signal("current.png".to_owned());
+            let profile = UserProfileContext {
+                user_id: create_signal(Some(id)),
+                username: create_signal(String::new()),
+                display_name: create_signal(String::new()),
+                avatar,
+                banner: create_signal(String::new()),
+                bio: create_signal(String::new()),
+                is_muted: create_signal(false),
+                is_deafened: create_signal(false),
+                friends: create_signal(Vec::new()),
+                friends_loading: create_signal(false),
+            };
+            let servers = ServerContext {
+                current: create_signal(None),
+                list: create_signal(Vec::new()),
+                members: create_signal(vec![Rc::new(MemberView {
+                    user_id: id,
+                    username: String::new(),
+                    avatar: "stale-member.png".to_owned(),
+                })]),
+                online_users: create_signal(Default::default()),
+                voice_avatars: create_signal(HashMap::from([(id, "stale-voice.png".to_owned())])),
+            };
+            let resolved = create_memo(move || resolve_user_avatar(id, profile, servers));
+            assert_eq!(resolved.get_clone(), "current.png");
+            avatar.set(String::new());
+            assert!(resolved.with(String::is_empty));
+            servers.members.set(Vec::new());
+            assert!(resolved.with(String::is_empty));
+        })
+        .dispose();
+    }
 }

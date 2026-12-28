@@ -1,4 +1,5 @@
 use futures_util::StreamExt;
+use gloo_timers::callback::Timeout;
 use sycamore::{futures::spawn_local_scoped, prelude::*, web::queue_microtask};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
@@ -8,7 +9,7 @@ use crate::{
     cache::CacheService,
     components::common::{ChannelContext, UiModalContext},
     gateway::{
-        handler::{ChatEvent, subscribe_chat_events},
+        handler::{ChatEvent, ConnectionEvent, subscribe_chat_events},
         service::WsService,
     },
     utils::is_tauri,
@@ -37,6 +38,19 @@ pub(super) enum Restore {
     Reply(MessageId),
 }
 
+const SCROLL_SETTLE_MS: u32 = 140;
+
+pub(super) struct PendingPosition {
+    due: f64,
+    timer: Timeout,
+}
+
+fn remaining_delay(due: f64, now: f64) -> Option<u32> {
+    let remaining = due - now;
+    // A system clock adjustment must never leave the save waiting indefinitely.
+    (remaining > 0.0 && remaining <= f64::from(SCROLL_SETTLE_MS)).then(|| remaining.ceil() as u32)
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct ChannelFeedState {
     pub modal: UiModalContext,
@@ -47,7 +61,7 @@ pub(super) struct ChannelFeedState {
     pub restoring: Signal<Option<Restore>>,
     pub saved_read_marker: Signal<Option<ReadMarker>>,
     pub resize_anchor: Signal<Option<ChannelScrollAnchor>>,
-    pub position_timer: Signal<Option<gloo_timers::callback::Timeout>>,
+    pub position_timer: Signal<Option<PendingPosition>>,
 }
 
 impl ChannelFeedState {
@@ -143,14 +157,37 @@ impl ChannelFeedState {
         }
         let top = el.scroll_top();
         let remaining = el.scroll_height() - el.client_height() - top;
-        self.load_near_edge(top <= 160, remaining <= 160);
-        // Avoid a DOM search and three synchronous localStorage writes per scroll tick.
-        self.position_timer
-            .set_silent(Some(gloo_timers::callback::Timeout::new(140, move || {
-                if self.active(channel_id) {
-                    self.persist(channel_id, &el);
-                }
-            })));
+        if top <= 160 || remaining <= 160 {
+            self.load_near_edge(top <= 160, remaining <= 160);
+        }
+        // Extend the deadline without allocating another JS callback on each frame.
+        let due = js_sys::Date::now() + f64::from(SCROLL_SETTLE_MS);
+        self.position_timer.update_silent(|pending| match pending {
+            Some(position) => position.due = due,
+            None => {
+                *pending = Some(PendingPosition {
+                    due,
+                    timer: self.save_after(channel_id, SCROLL_SETTLE_MS),
+                });
+            }
+        });
+    }
+
+    fn save_after(self, channel_id: ChannelId, delay: u32) -> Timeout {
+        Timeout::new(delay, move || {
+            if !self.active(channel_id) {
+                return;
+            }
+            let Some(mut pending) = self.position_timer.replace_silent(None) else {
+                return;
+            };
+            if let Some(delay) = remaining_delay(pending.due, js_sys::Date::now()) {
+                pending.timer = self.save_after(channel_id, delay);
+                self.position_timer.set_silent(Some(pending));
+            } else if let Some(el) = self.element() {
+                self.persist(channel_id, &el);
+            }
+        })
     }
 
     fn load_near_edge(self, top: bool, bottom: bool) {
@@ -227,8 +264,16 @@ impl ChannelFeedState {
         let Some(channel_id) = self.current() else {
             return;
         };
-        let request = self.history.update(|h| h.begin(channel_id, position));
-        spawn_local(async move {
+        self.history.update(|h| h.begin(channel_id, position));
+    }
+
+    fn send_request(self, request: Request) {
+        let Request {
+            channel_id,
+            position,
+            ..
+        } = request;
+        spawn_local_scoped(async move {
             if !self.waiting_for(request) {
                 return;
             }
@@ -454,6 +499,18 @@ impl ChannelFeedState {
 }
 
 pub(super) fn setup_channel_switch_effect(state: ChannelFeedState) {
+    // The request owns its timeout. A reply, retry or channel change drops both.
+    let pending = create_selector(move || {
+        state.history.with(|history| match history.load {
+            Load::Loading(request) => Some(request),
+            _ => None,
+        })
+    });
+    create_effect(move || {
+        if let Some(request) = pending.get() {
+            state.send_request(request);
+        }
+    });
     let channel = create_selector(move || {
         state.channels.current.with(|c| {
             c.as_ref().map(|ch| {
@@ -528,7 +585,7 @@ pub(super) fn setup_gateway_messages_effect(state: ChannelFeedState) {
                 continue;
             };
             match event {
-                ChatEvent::Connected => {
+                ChatEvent::Connection(ConnectionEvent::Connected) => {
                     if state.ready()
                         && let Some(el) = state.element()
                     {
@@ -537,7 +594,7 @@ pub(super) fn setup_gateway_messages_effect(state: ChannelFeedState) {
                     state.saved_read_marker.set(get_channel_last_read(current));
                     state.open(current);
                 }
-                ChatEvent::Disconnected => {
+                ChatEvent::Connection(ConnectionEvent::Disconnected) => {
                     let follow = state.at_tail();
                     channels.messages.update(|list| {
                         for row in list
@@ -676,6 +733,7 @@ pub(super) fn setup_gateway_messages_effect(state: ChannelFeedState) {
                     }
                 }
                 ChatEvent::ChannelMessagesCleared { channel_id } if current == channel_id => {
+                    state.position_timer.set_silent(None);
                     state.history.set(History::default());
                     state.restoring.set(None);
                     state.unread_marker_id.set(None);
@@ -694,4 +752,19 @@ pub(super) fn setup_gateway_messages_effect(state: ChannelFeedState) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SCROLL_SETTLE_MS, remaining_delay};
+
+    #[test]
+    fn scrolling_moves_the_save_deadline_without_an_extra_full_delay() {
+        let first = 1_000.0 + f64::from(SCROLL_SETTLE_MS);
+        assert_eq!(remaining_delay(first + 32.0, first), Some(32));
+        assert_eq!(remaining_delay(first + 0.2, first), Some(1));
+        assert_eq!(remaining_delay(first, first), None);
+        assert_eq!(remaining_delay(first, first + 50.0), None);
+        assert_eq!(remaining_delay(first, 100.0), None);
+    }
 }

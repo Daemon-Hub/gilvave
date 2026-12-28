@@ -31,6 +31,8 @@ time = { version = "0.3.55", features = [
 tokio = "1.54.1"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+webview2-com = "0.39.1"
+windows-core = "0.62.2"
 web-sys = { version = "0.3.107", features = [
     "AnalyserNode",
     "AudioContext",
@@ -38,6 +40,7 @@ web-sys = { version = "0.3.107", features = [
     "AudioNode",
     "AudioParam",
     "Blob",
+    "BlobPropertyBag",
     "CanvasRenderingContext2d",
     "Clipboard",
     "ClipboardEvent",
@@ -66,6 +69,9 @@ web-sys = { version = "0.3.107", features = [
     "HtmlSelectElement",
     "HtmlTextAreaElement",
     "HtmlVideoElement",
+    "IntersectionObserver",
+    "IntersectionObserverEntry",
+    "IntersectionObserverInit",
     "KeyboardEvent",
     "MediaDevices",
     "MediaQueryList",
@@ -132,6 +138,10 @@ lto = "fat"          # межкрейтовая глобальная оптим�
 codegen-units = 1    # компиляция единым блоком: лучшие оптимизации, но дольше сборка
 strip = "debuginfo"  # из отладочных символов оставляем только имена функций
 panic = "abort"      # убирает таблицы раскрутки стека
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
 
 [workspace.lints.rust]
 unsafe_code = "warn"

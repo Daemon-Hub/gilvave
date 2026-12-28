@@ -62,8 +62,8 @@ pub fn handle_global_context_menu(
         }
 
         // 3. Check if clicked inside a message item (message bubble / text)
-        if let Ok(Some(msg_el)) = el.closest("[data-message-id]") {
-            let items = build_message_menu(
+        if let Ok(Some(msg_el)) = el.closest("[data-message-id]")
+            && let Some(items) = build_message_menu(
                 &msg_el,
                 &el,
                 &selected_text,
@@ -71,7 +71,8 @@ pub fn handle_global_context_menu(
                 channel_ctx,
                 server_ctx,
                 user_ctx,
-            );
+            )
+        {
             menu_ctx.show(x, y, items);
             return;
         }

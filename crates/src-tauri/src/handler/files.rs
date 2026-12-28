@@ -7,7 +7,10 @@ use gilvave_core::{
     files::{MAX_FILE_SIZE_BYTES, is_same_http_origin},
     security::get_access_token,
 };
-use tauri::{Manager, WebviewWindow};
+use tauri::{
+    Manager, WebviewWindow,
+    ipc::{InvokeResponseBody, IpcResponse},
+};
 
 use crate::DbState;
 
@@ -37,7 +40,8 @@ pub(super) async fn handle_file_command(
                 }
             };
             let media_dir = get_media_cache_dir(window);
-            let file_path = get_cache_file_path(&media_dir, &safe_fid, &filename);
+            let name = infer_effective_filename(&filename, download_url.as_deref());
+            let file_path = get_cache_file_path(&media_dir, &safe_fid, &name);
             let token = tokio::task::spawn_blocking(move || {
                 read_token_sync(&db_arc, "access_token", get_access_token)
             })
@@ -51,73 +55,6 @@ pub(super) async fn handle_file_command(
                 tracing::warn!(?e, "Failed caching file");
             }
             CommandResult::Ok(CommandResponse::SaveCachedFile)
-        }
-        CommandArgs::GetCachedMedia {
-            file_id,
-            filename,
-            download_url,
-        } => {
-            let safe_fid = match sanitize_file_id(&file_id) {
-                Ok(id) => id,
-                Err(msg) => {
-                    return CommandResult::Error(ErrorInfo::from_code(
-                        ErrorCode::CommandExecutionFailed,
-                        msg,
-                    ));
-                }
-            };
-            let effective_filename = infer_effective_filename(&filename, download_url.as_deref());
-            let safe_eff = sanitize_single_filename(&effective_filename);
-            let safe_raw = sanitize_single_filename(&filename);
-            let media_dir = get_media_cache_dir(window);
-            let file_path = get_cache_file_path(&media_dir, &safe_fid, &effective_filename);
-
-            #[cfg(not(target_os = "android"))]
-            let primary_dir = get_desktop_downloads_dir(window);
-            #[cfg(target_os = "android")]
-            let primary_dir = get_android_downloads_dir();
-
-            let fp_clone = file_path.clone();
-            let md_clone = media_dir.clone();
-            let fid_clone = safe_fid.clone();
-            let seeded = tokio::task::spawn_blocking(move || {
-                seed_cache_from_downloads_or_media(
-                    &fp_clone,
-                    &md_clone,
-                    &primary_dir,
-                    &fid_clone,
-                    safe_eff.as_deref(),
-                    safe_raw.as_deref(),
-                )
-            })
-            .await
-            .unwrap_or(false);
-
-            if !seeded {
-                let db_for_token = db_arc.clone();
-                let token = tokio::task::spawn_blocking(move || {
-                    read_token_sync(&db_for_token, "access_token", get_access_token)
-                })
-                .await
-                .unwrap_or_default();
-                let _ = ensure_file_downloaded(
-                    http_client,
-                    &file_path,
-                    &safe_fid,
-                    download_url,
-                    &token,
-                )
-                .await;
-            }
-
-            let eff_for_read = effective_filename;
-            let media_res = tokio::task::spawn_blocking(move || {
-                read_small_media_data_url(&file_path, &eff_for_read)
-            })
-            .await
-            .unwrap_or(None);
-
-            CommandResult::Ok(CommandResponse::GetCachedMedia(media_res))
         }
         CommandArgs::OpenFile {
             file_id,
@@ -180,14 +117,7 @@ pub(super) async fn handle_file_command(
                 ));
             }
 
-            let fp_after = file_path.clone();
-            let cp_after = cached_path.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                if !cp_after.is_file() && fp_after.is_file() {
-                    let _ = std::fs::copy(&fp_after, &cp_after);
-                }
-            })
-            .await;
+            cache_download(file_path.clone(), cached_path).await;
 
             use tauri_plugin_opener::OpenerExt;
             let path_str = file_path.display().to_string();
@@ -263,21 +193,82 @@ pub(super) async fn handle_file_command(
                 ));
             }
 
-            let fp_after = file_path.clone();
-            let cp_after = cached_path.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                if !cp_after.is_file() && fp_after.is_file() {
-                    let _ = std::fs::copy(&fp_after, &cp_after);
-                }
-            })
-            .await;
+            cache_download(file_path.clone(), cached_path).await;
 
             CommandResult::Ok(CommandResponse::SaveFileToDownloads(
                 file_path.display().to_string(),
             ))
         }
-        _ => unreachable!("non-file command routed to handle_file_command"),
+        _ => CommandResult::Error(ErrorInfo::from_code(
+            ErrorCode::CommandExecutionFailed,
+            "Unsupported file command",
+        )),
     }
+}
+
+pub(super) async fn get_cached_media(
+    window: &WebviewWindow,
+    db_arc: DbState,
+    http_client: &reqwest::Client,
+    file_id: &str,
+    filename: &str,
+    download_url: Option<String>,
+) -> tauri::Result<InvokeResponseBody> {
+    let safe_fid = match sanitize_file_id(file_id) {
+        Ok(id) => id,
+        Err(msg) => {
+            return CommandResult::Error(ErrorInfo::from_code(
+                ErrorCode::CommandExecutionFailed,
+                msg,
+            ))
+            .body();
+        }
+    };
+    let effective_filename = infer_effective_filename(filename, download_url.as_deref());
+    let safe_eff = sanitize_single_filename(&effective_filename);
+    let safe_raw = sanitize_single_filename(filename);
+    let media_dir = get_media_cache_dir(window);
+    let file_path = get_cache_file_path(&media_dir, &safe_fid, &effective_filename);
+
+    #[cfg(not(target_os = "android"))]
+    let primary_dir = get_desktop_downloads_dir(window);
+    #[cfg(target_os = "android")]
+    let primary_dir = get_android_downloads_dir();
+
+    let fp_clone = file_path.clone();
+    let md_clone = media_dir.clone();
+    let fid_clone = safe_fid.clone();
+    let seeded = tokio::task::spawn_blocking(move || {
+        seed_cache_from_downloads_or_media(
+            &fp_clone,
+            &md_clone,
+            &primary_dir,
+            &fid_clone,
+            safe_eff.as_deref(),
+            safe_raw.as_deref(),
+        )
+    })
+    .await
+    .unwrap_or(false);
+
+    if !seeded {
+        let token = tokio::task::spawn_blocking(move || {
+            read_token_sync(&db_arc, "access_token", get_access_token)
+        })
+        .await
+        .unwrap_or_default();
+        let _ =
+            ensure_file_downloaded(http_client, &file_path, &safe_fid, download_url, &token).await;
+    }
+
+    let data =
+        tokio::task::spawn_blocking(move || read_cached_media(&file_path, &effective_filename))
+            .await
+            .unwrap_or_default();
+    #[cfg(target_os = "windows")]
+    return Ok(InvokeResponseBody::Raw(data.unwrap_or_default()));
+    #[cfg(not(target_os = "windows"))]
+    CommandResult::Ok(CommandResponse::GetCachedMedia(data)).body()
 }
 
 fn sanitize_file_id(file_id: &str) -> Result<String, String> {
@@ -338,6 +329,9 @@ fn seed_cache_from_downloads_or_media(
     if has_non_empty(file_path) {
         return true;
     }
+    if std::fs::create_dir_all(media_dir).is_err() {
+        return false;
+    }
 
     if let Some(eff) = safe_eff_name {
         let dl_file = primary_dir.join(eff);
@@ -372,15 +366,57 @@ fn seed_cache_from_downloads_or_media(
     false
 }
 
-fn read_small_media_data_url(file_path: &Path, effective_filename: &str) -> Option<String> {
-    let meta = std::fs::metadata(file_path).ok()?;
-    if !file_path.is_file() || meta.len() == 0 || meta.len() > MAX_IPC_MEDIA_BYTES {
+#[cfg(target_os = "windows")]
+type CachedMedia = Vec<u8>;
+#[cfg(not(target_os = "windows"))]
+type CachedMedia = String;
+
+fn read_cached_media(file_path: &Path, filename: &str) -> Option<CachedMedia> {
+    let file = std::fs::File::open(file_path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = filename;
+        read_media_bytes(file, meta.len())
+    }
+    #[cfg(not(target_os = "windows"))]
+    encode_media(file, meta.len(), filename)
+}
+
+// WebView2 delivers raw IPC responses as ArrayBuffers. A data URL would inflate
+// each file and keep the high-water mark of those copies in WebAssembly memory.
+#[cfg(any(target_os = "windows", test))]
+fn read_media_bytes(mut input: impl std::io::Read, len: u64) -> Option<Vec<u8>> {
+    if !(1..=MAX_IPC_MEDIA_BYTES).contains(&len) {
+        return None;
+    }
+    let mut data = vec![0; usize::try_from(len).ok()?];
+    input.read_exact(&mut data).ok()?;
+    (input.read(&mut [0]).ok()? == 0).then_some(data)
+}
+
+#[cfg(any(not(target_os = "windows"), test))]
+fn encode_media(
+    mut input: impl std::io::Read,
+    len: u64,
+    effective_filename: &str,
+) -> Option<String> {
+    use base64::{engine::general_purpose::STANDARD, write::EncoderWriter};
+    use std::io::{Read, Write};
+
+    if !(1..=MAX_IPC_MEDIA_BYTES).contains(&len) {
         return None;
     }
 
-    let bytes = std::fs::read(file_path).ok()?;
-    let (_file_type, detected_mime) =
-        gilvave_core::files::detect_file_type(effective_filename, &bytes);
+    // File signatures through RIFF/WEBP fit in the first twelve bytes.
+    let size = usize::try_from(len).ok()?;
+    let mut header = [0; 12];
+    let prefix = header.get_mut(..size.min(12))?;
+    input.read_exact(prefix).ok()?;
+    let (_, detected_mime) = gilvave_core::files::detect_file_type(effective_filename, prefix);
     let mime = if detected_mime != "application/octet-stream" {
         detected_mime
     } else {
@@ -400,9 +436,16 @@ fn read_small_media_data_url(file_path: &Path, effective_filename: &str) -> Opti
         }
     };
 
-    use base64::{Engine as _, engine::general_purpose};
-    let b64 = general_purpose::STANDARD.encode(&bytes);
-    Some(format!("data:{mime};base64,{b64}"))
+    let capacity = "data:;base64,".len() + mime.len() + base64::encoded_len(size, true)?;
+    let mut output = Vec::with_capacity(capacity);
+    write!(output, "data:{mime};base64,").ok()?;
+    let mut encoder = EncoderWriter::new(output, &STANDARD);
+    // Reject a file that grew or was truncated after the metadata check.
+    let mut bytes = (&*prefix).chain(input).take(len + 1);
+    if std::io::copy(&mut bytes, &mut encoder).ok()? != len {
+        return None;
+    }
+    String::from_utf8(encoder.finish().ok()?).ok()
 }
 
 fn open_with_system_fallback(path_str: &str) {
@@ -427,14 +470,25 @@ fn open_with_system_fallback(path_str: &str) {
     let _ = path_str;
 }
 
+async fn cache_download(source: PathBuf, destination: PathBuf) {
+    let _ = tokio::task::spawn_blocking(move || {
+        if !destination.is_file()
+            && source.is_file()
+            && let Some(parent) = destination.parent()
+            && std::fs::create_dir_all(parent).is_ok()
+        {
+            let _ = std::fs::copy(source, destination);
+        }
+    })
+    .await;
+}
+
 fn get_media_cache_dir(window: &WebviewWindow) -> PathBuf {
     let app_dir = window
         .path()
         .app_local_data_dir()
         .unwrap_or_else(|_| std::env::temp_dir().join("Gilvave"));
-    let media_dir = app_dir.join("media_cache");
-    let _ = std::fs::create_dir_all(&media_dir);
-    media_dir
+    app_dir.join("media_cache")
 }
 
 fn get_cache_file_path(media_dir: &Path, safe_file_id: &str, filename: &str) -> PathBuf {
@@ -632,4 +686,45 @@ async fn ensure_file_downloaded(
     .map_err(|e| format!("Finalize download task failed: {e}"))?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_IPC_MEDIA_BYTES, encode_media, read_media_bytes};
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    #[test]
+    fn cached_media_keeps_signature_mime_and_base64_padding_across_chunks() {
+        for len in [12, 13, 14, 8_191, 8_192, 8_193, 128_001] {
+            let mut data = vec![0xc9; len];
+            data[..12].copy_from_slice(b"RIFF....WEBP");
+            assert_eq!(
+                read_media_bytes(data.as_slice(), len as u64).as_deref(),
+                Some(data.as_slice())
+            );
+            let expected = format!("data:image/webp;base64,{}", STANDARD.encode(&data));
+            assert_eq!(
+                encode_media(data.as_slice(), len as u64, "thumb.png"),
+                Some(expected),
+                "size {len}"
+            );
+        }
+        assert_eq!(
+            encode_media(&b"x"[..], 1, "thumb.jpg").as_deref(),
+            Some("data:image/jpeg;base64,eA==")
+        );
+    }
+
+    #[test]
+    fn cached_media_rejects_empty_oversized_or_changed_files() {
+        let bytes = b"a small image file";
+        for len in [0, 2, 14, 20, MAX_IPC_MEDIA_BYTES + 1, u64::MAX] {
+            assert_eq!(read_media_bytes(bytes.as_slice(), len), None);
+            assert_eq!(
+                encode_media(bytes.as_slice(), len, "preview.png"),
+                None,
+                "declared length {len}"
+            );
+        }
+    }
 }

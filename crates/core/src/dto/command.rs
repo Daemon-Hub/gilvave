@@ -28,6 +28,12 @@ pub enum CachedHistory {
     Around(MessageId),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WebviewMemoryTarget {
+    Normal,
+    Low,
+}
+
 // TODO(security): Replace derived Debug on CommandArgs and CommandResponse or wrap sensitive
 // fields (SetAccessToken, SetRefreshToken, GetAccessToken, GetRefreshToken, and future proxy
 // credentials) in a redacting secret type so tokens/passwords cannot leak into tracing or
@@ -52,6 +58,7 @@ pub enum CommandArgs {
     SetCloseToTray {
         enabled: bool,
     },
+    SetWebviewMemoryTarget(WebviewMemoryTarget),
     // Offline Cache Commands (Desktop/Mobile SQLite cache)
     GetCachedMessages {
         channel_id: ChannelId,
@@ -192,6 +199,7 @@ pub enum CommandResponse {
     OpenDevTools,
     GetCloseToTray(bool),
     SetCloseToTray,
+    SetWebviewMemoryTarget,
     // Offline Cache Responses
     GetCachedMessages(Vec<MessageView>),
     SyncCachedMessages,

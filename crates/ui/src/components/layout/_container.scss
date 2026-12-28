@@ -15,7 +15,12 @@
 
     &.active {
         display: block;
-        animation: scaleIn 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        animation: scaleIn 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    :root[data-webview2] & {
+        backdrop-filter: none;
+        animation: none;
     }
 
     @include respond-to(md) {

@@ -6,16 +6,10 @@ use crate::{
     http::api::Api,
 };
 
-pub(super) fn cache_member_avatars(server_context: ServerContext, members: &[MemberView]) {
-    server_context.known_avatars.update(|map| {
-        for member in members {
-            if member.avatar.is_empty() {
-                map.remove(&member.user_id);
-            } else {
-                map.insert(member.user_id, member.avatar.clone());
-            }
-        }
-    });
+pub(super) fn set_server_members(server_context: ServerContext, members: Vec<MemberView>) {
+    server_context
+        .members
+        .set(members.into_iter().map(std::rc::Rc::new).collect());
 }
 
 pub(super) async fn sync_servers_to_context(server_context: ServerContext) -> bool {
@@ -34,8 +28,16 @@ pub(super) async fn sync_servers_to_context(server_context: ServerContext) -> bo
     }
 }
 
-pub(super) async fn sync_profile_to_context(user_profile: UserProfileContext) -> bool {
-    if let Ok(user) = Api::get_profile().await {
+pub(super) async fn sync_profile_to_context(
+    user_profile: UserProfileContext,
+    initial_profile: Option<gilvave_core::dto::users::profile::UserView>,
+) -> bool {
+    user_profile.friends_loading.set(true);
+    let profile = match initial_profile {
+        Some(profile) => Ok(profile),
+        None => Api::get_profile().await,
+    };
+    let synced = if let Ok(user) = profile {
         user_profile.apply_profile(&user);
 
         if let Ok(friends) = Api::get_friends().await {
@@ -45,5 +47,7 @@ pub(super) async fn sync_profile_to_context(user_profile: UserProfileContext) ->
         true
     } else {
         false
-    }
+    };
+    user_profile.friends_loading.set(false);
+    synced
 }

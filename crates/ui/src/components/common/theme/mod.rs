@@ -24,7 +24,7 @@ pub use css_engine::download_json_file;
 #[allow(unused_imports)]
 pub use custom_theme::{CustomTheme, ThemePalette};
 pub use preferences::{
-    load_close_to_tray, load_show_greeting, load_show_quick_actions, load_windowed_mode,
-    load_wrap_markdown, save_close_to_tray, save_show_greeting, save_show_quick_actions,
-    save_windowed_mode, save_wrap_markdown,
+    load_close_to_tray, load_memory_saver, load_show_greeting, load_show_quick_actions,
+    load_windowed_mode, load_wrap_markdown, save_close_to_tray, save_memory_saver,
+    save_show_greeting, save_show_quick_actions, save_windowed_mode, save_wrap_markdown,
 };

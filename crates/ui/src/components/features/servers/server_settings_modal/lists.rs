@@ -35,7 +35,7 @@ pub(super) fn ServerMembers(owner_id: UserId) -> View {
             input(r#type="search", placeholder="Имя пользователя",bind:value=filter)
         }
         div(class="settings-list") {
-            Keyed(list=visible,key=|m|(m.user_id, m.username.clone(), m.avatar.clone()),view=move |member| {
+            Keyed(list=visible,key=std::rc::Rc::clone,view=move |member| {
                 let id=member.user_id;
                 let online=create_selector(move || servers.online_users.with(|set|set.contains(&id)));
                 view! {
