@@ -56,6 +56,7 @@ mod tests {
         Rc::new(MemberView {
             user_id: UserId::from(gilvave_core::uuid::Uuid::from_u128(id)),
             username: format!("user {id}"),
+            display_name: String::new(),
             avatar: avatar.to_owned(),
         })
     }

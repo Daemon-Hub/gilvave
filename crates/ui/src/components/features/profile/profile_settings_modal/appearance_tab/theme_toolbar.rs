@@ -64,6 +64,31 @@ pub fn ThemeToolbar(theme_status_msg: Signal<String>, theme_status_is_error: Sig
         }
     };
 
+    let on_theme_label_click = move |e: web_sys::MouseEvent| {
+        if !crate::utils::is_webview2() {
+            return;
+        }
+        e.prevent_default();
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_futures::spawn_local(async move {
+            let Ok(items) = crate::utils::pick_native_files(
+                gilvave_core::dto::command::FilePickerKind::Json,
+                false,
+                2 * 1024 * 1024,
+            )
+            .await
+            else {
+                return;
+            };
+            if let Some(crate::utils::NativePickedItem::File(file)) = items.into_iter().next()
+                && let Ok(js_val) = wasm_bindgen_futures::JsFuture::from(file.text()).await
+                && let Some(content) = js_val.as_string()
+            {
+                install_custom_theme_from_json(content);
+            }
+        });
+    };
+
     let on_download_template = move |_| {
         let tpl = CustomTheme::template_json();
         download_json_file("my-theme.gilvave-theme.json", &tpl);
@@ -83,6 +108,7 @@ pub fn ThemeToolbar(theme_status_msg: Signal<String>, theme_status_is_error: Sig
             label(
                 r#for="custom-theme-file-input",
                 class="toolbar-btn",
+                on:click=on_theme_label_click,
             ) {
                 DownloadIcon()
                 span { "Загрузить тему (.json)" }

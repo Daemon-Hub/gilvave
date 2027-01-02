@@ -24,7 +24,11 @@ pub(super) fn ServerMembers(owner_id: UserId) -> View {
         let term = filter.with(|s| s.trim().to_lowercase());
         servers.members.with(|list| {
             list.iter()
-                .filter(|m| term.is_empty() || m.username.to_lowercase().contains(&term))
+                .filter(|m| {
+                    term.is_empty()
+                        || m.username.to_lowercase().contains(&term)
+                        || m.display_name().to_lowercase().contains(&term)
+                })
                 .cloned()
                 .collect::<Vec<_>>()
         })

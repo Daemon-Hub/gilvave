@@ -15,4 +15,7 @@ pub use parser::{
 };
 #[allow(unused_imports)]
 pub use storage::save_file_to_downloads_async;
-pub use storage::{cache_uploaded_file_storage, is_file_cached, open_file_card_async};
+pub use storage::{
+    DownloadHandle, DownloadOutcome, cache_uploaded_file_storage, download_file_card_async,
+    is_file_cached, open_file_card_async,
+};

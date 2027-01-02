@@ -116,13 +116,15 @@ fn build_verifier(
     }
     .map_err(|e| format!("Failed building platform TLS verifier: {e}"))?;
     let inner: Arc<dyn rustls::client::danger::ServerCertVerifier> = Arc::new(verifier);
-    if extra_roots.is_empty() {
-        return Ok(inner);
+    #[cfg(debug_assertions)]
+    if !extra_roots.is_empty() {
+        return Ok(Arc::new(PinnedExtraCaVerifier {
+            inner,
+            pinned_extra_ders: extra_roots,
+        }));
     }
-    Ok(Arc::new(PinnedExtraCaVerifier {
-        inner,
-        pinned_extra_ders: extra_roots,
-    }))
+    let _ = extra_roots;
+    Ok(inner)
 }
 
 #[cfg(target_os = "android")]
@@ -140,22 +142,26 @@ fn build_verifier(
             .build()
             .map_err(|e| format!("Failed building Android WebPKI TLS verifier: {e}"))?;
 
-    if extra_roots.is_empty() {
-        return Ok(webpki);
+    #[cfg(debug_assertions)]
+    if !extra_roots.is_empty() {
+        return Ok(Arc::new(PinnedExtraCaVerifier {
+            inner: webpki,
+            pinned_extra_ders: extra_roots,
+        }));
     }
 
-    Ok(Arc::new(PinnedExtraCaVerifier {
-        inner: webpki,
-        pinned_extra_ders: extra_roots,
-    }))
+    let _ = extra_roots;
+    Ok(webpki)
 }
 
+#[cfg(debug_assertions)]
 #[derive(Debug)]
 struct PinnedExtraCaVerifier {
     inner: Arc<dyn rustls::client::danger::ServerCertVerifier>,
     pinned_extra_ders: Vec<CertificateDer<'static>>,
 }
 
+#[cfg(debug_assertions)]
 impl rustls::client::danger::ServerCertVerifier for PinnedExtraCaVerifier {
     fn verify_server_cert(
         &self,

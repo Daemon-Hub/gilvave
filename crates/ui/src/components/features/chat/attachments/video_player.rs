@@ -341,7 +341,11 @@ fn video_content(url: &str, title: &str, modal_ctx: UiModalContext, card: VideoC
     let cur_time_str = move || format_time(current_time.get());
     let dur_time_str = move || format_time(duration.get());
 
-    let download_url = canonical_url.clone();
+    let download_url = if gilvave_core::files::is_safe_url(&canonical_url, true) {
+        canonical_url.clone()
+    } else {
+        "#".to_string()
+    };
     let download_name = title.to_owned();
     let fallback_for_error = fallback_file_url;
     let toggle_play_stage = toggle_play.clone();

@@ -7,6 +7,44 @@
     display: flex;
     flex-direction: column;
     height: 100%;
+
+    .channel-list {
+        display: flex;
+        flex-direction: column;
+        flex: 1;
+        min-height: 0;
+    }
+}
+
+.dm-empty-state {
+    flex: 1;
+    min-height: 180px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 24px 16px;
+    text-align: center;
+
+    .dm-empty-icon {
+        width: 56px;
+        height: 56px;
+        border-radius: $radius-full;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: $color-white-alpha-06;
+        border: 1px solid $color-border-subtle;
+        color: $color-text-muted;
+    }
+
+    .dm-empty-text {
+        margin: 0;
+        font-size: $font-size-sm;
+        font-weight: $font-weight-medium;
+        color: $color-text-channel;
+    }
 }
 
 .home-mobile-nav-toggle {

@@ -160,6 +160,7 @@ mod tests {
                 members: create_signal(vec![Rc::new(MemberView {
                     user_id: id,
                     username: String::new(),
+                    display_name: String::new(),
                     avatar: "stale-member.png".to_owned(),
                 })]),
                 online_users: create_signal(Default::default()),

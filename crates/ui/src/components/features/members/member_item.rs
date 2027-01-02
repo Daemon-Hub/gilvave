@@ -15,7 +15,7 @@ pub fn MemberItem(member_view: Rc<MemberView>, is_online: bool) -> View {
     };
     let u_id_str = member_view.user_id.to_string();
     let u_name = member_view.username.clone();
-    let label = u_name.clone();
+    let label = member_view.display_name().to_owned();
     let item_class = if is_online {
         "member-item"
     } else {

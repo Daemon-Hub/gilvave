@@ -91,9 +91,11 @@ pub fn MessagesArea() -> View {
         server_context.members.with(|members| {
             user_profile.friends.with(|friends| {
                 user_profile.username.with(|username| {
-                    user_profile
-                        .avatar
-                        .with(|avatar| Avatars::new(members, friends, me, username, avatar))
+                    user_profile.display_name.with(|display_name| {
+                        user_profile.avatar.with(|avatar| {
+                            Avatars::new(members, friends, me, username, display_name, avatar)
+                        })
+                    })
                 })
             })
         })

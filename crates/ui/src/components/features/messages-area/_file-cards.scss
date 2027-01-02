@@ -73,6 +73,21 @@
                     }
                 }
 
+                &.is-downloading {
+                    border-color: $color-primary-alpha-30;
+
+                    .chat-message-file-action.is-downloading {
+                        color: $color-primary;
+                        font-weight: 500;
+                    }
+
+                    &:hover .chat-message-file-download.is-downloading {
+                        background: $color-danger-alpha-15;
+                        border-color: $color-danger-alpha-40;
+                        color: $color-danger;
+                    }
+                }
+
                 &.is-uploading {
                     border-color: $color-primary-alpha-30;
                     cursor: default;
@@ -292,6 +307,48 @@
 
                     &:active {
                         transform: scale(0.94);
+                    }
+
+                    &.is-downloading {
+                        border-radius: 50%;
+                        background: transparent;
+                        border-color: transparent;
+                        color: $color-text-heading;
+
+                        .download-ring-svg {
+                            width: 34px;
+                            height: 34px;
+                            display: block;
+                        }
+
+                        .download-ring-track {
+                            stroke: $color-primary-alpha-20;
+                        }
+
+                        .download-ring-progress {
+                            stroke: $color-primary;
+                            transition: stroke-dashoffset 0.12s linear;
+
+                            &.is-indeterminate {
+                                transform-origin: 17px 17px;
+                                animation: spin 1s linear infinite;
+                            }
+                        }
+
+                        .download-ring-cancel {
+                            stroke: $color-text-heading;
+                        }
+
+                        &:hover {
+                            background: $color-danger-alpha-15;
+                            border-color: $color-danger-alpha-40;
+                            color: $color-danger;
+                            box-shadow: none;
+
+                            .download-ring-cancel {
+                                stroke: $color-danger;
+                            }
+                        }
                     }
                 }
 

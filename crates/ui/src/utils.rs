@@ -19,6 +19,108 @@ pub fn is_tauri() -> bool {
     !is_polyfill
 }
 
+pub fn is_webview2() -> bool {
+    is_tauri()
+        && web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.document_element())
+            .is_some_and(|el| el.has_attribute("data-webview2"))
+}
+
+pub enum NativePickedItem {
+    File(web_sys::File),
+    TooLarge { name: String, size: u64 },
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn invoke_tauri_raw(args: &Value) -> Result<wasm_bindgen::JsValue, String> {
+    use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
+
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(catch, js_namespace = ["window", "__TAURI_INTERNALS__"], js_name = invoke)]
+        async fn invoke_raw(command: &str, args: JsValue) -> Result<JsValue, JsValue>;
+    }
+
+    let request = serde_wasm_bindgen::to_value(args).map_err(|e| e.to_string())?;
+    invoke_raw("handle_command", request).await.map_err(|err| {
+        err.as_string()
+            .unwrap_or_else(|| "IPC invoke failed".to_string())
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+pub async fn pick_native_files(
+    kind: gilvave_core::dto::command::FilePickerKind,
+    multiple: bool,
+    max_bytes: u64,
+) -> Result<Vec<NativePickedItem>, String> {
+    use gilvave_core::dto::command::{CommandArgs, CommandResponse};
+    use wasm_bindgen::JsCast;
+
+    let result = invoke_command(
+        CommandArgs::PickFiles {
+            kind,
+            multiple,
+            max_bytes,
+        }
+        .to_json(),
+    )
+    .await;
+
+    let picked = match result {
+        CommandResult::Ok(CommandResponse::PickFiles(items)) => items,
+        CommandResult::Error(err) => return Err(err.message().to_string()),
+        _ => return Err("Unexpected response from file picker".to_string()),
+    };
+
+    let mut out = Vec::with_capacity(picked.len());
+    for meta in picked {
+        let Some(token) = meta.token else {
+            if meta.size > max_bytes {
+                out.push(NativePickedItem::TooLarge {
+                    name: meta.name,
+                    size: meta.size,
+                });
+            }
+            continue;
+        };
+        let req = CommandArgs::ReadPickedFile { token, max_bytes }.to_json();
+        let reply = invoke_tauri_raw(&req).await?;
+        let bytes = reply
+            .dyn_into::<js_sys::ArrayBuffer>()
+            .map_err(|_| "Failed to read selected file bytes".to_string())?;
+        let len = bytes.byte_length().min(12);
+        let mut header = [0u8; 12];
+        let prefix = header.get_mut(..len as usize).unwrap_or(&mut []);
+        if len > 0 {
+            js_sys::Uint8Array::new_with_byte_offset_and_length(&bytes, 0, len).copy_to(prefix);
+        }
+        let (_, mime) = gilvave_core::files::detect_file_type(&meta.name, prefix);
+        let options = web_sys::FilePropertyBag::new();
+        if !mime.is_empty() {
+            options.set_type(mime);
+        }
+        let parts = js_sys::Array::of1(&bytes);
+        let file = web_sys::File::new_with_buffer_source_sequence_and_options(
+            &parts, &meta.name, &options,
+        )
+        .map_err(|_| "Failed to construct browser File".to_string())?;
+        out.push(NativePickedItem::File(file));
+    }
+    Ok(out)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(dead_code)]
+pub async fn pick_native_files(
+    _kind: gilvave_core::dto::command::FilePickerKind,
+    _multiple: bool,
+    _max_bytes: u64,
+) -> Result<Vec<NativePickedItem>, String> {
+    Ok(Vec::new())
+}
+
 pub async fn invoke_command(args: Value) -> CommandResult {
     if is_tauri() {
         #[cfg(target_arch = "wasm32")]
@@ -39,19 +141,10 @@ pub async fn invoke_command(args: Value) -> CommandResult {
 #[cfg(target_arch = "wasm32")]
 async fn invoke_cached_media(args: &Value, media: &Value) -> CommandResult {
     use gilvave_core::dto::command::CommandResponse;
-    use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
-
-    #[wasm_bindgen]
-    extern "C" {
-        #[wasm_bindgen(catch, js_namespace = ["window", "__TAURI_INTERNALS__"], js_name = invoke)]
-        async fn invoke_raw(command: &str, args: JsValue) -> Result<JsValue, JsValue>;
-    }
+    use wasm_bindgen::JsCast;
 
     let missing = CommandResult::Ok(CommandResponse::GetCachedMedia(None));
-    let Ok(request) = serde_wasm_bindgen::to_value(args) else {
-        return missing;
-    };
-    let Ok(reply) = invoke_raw("handle_command", request).await else {
+    let Ok(reply) = invoke_tauri_raw(args).await else {
         return missing;
     };
     let bytes = match reply.dyn_into::<js_sys::ArrayBuffer>() {
@@ -201,6 +294,16 @@ async fn handle_command_web(args: Value) -> CommandResult {
         CommandArgs::SaveFileToDownloads { filename, .. } => {
             CommandResult::Ok(CommandResponse::SaveFileToDownloads(filename))
         }
+        CommandArgs::CancelFileDownload { .. } => {
+            CommandResult::Ok(CommandResponse::CancelFileDownload)
+        }
+        CommandArgs::PickFiles { .. } => {
+            CommandResult::Ok(CommandResponse::PickFiles(Vec::new()))
+        }
+        CommandArgs::ReadPickedFile { .. } => CommandResult::Error(ErrorInfo::from_code(
+            ErrorCode::CommandExecutionFailed,
+            "Native file picker is unavailable in browser",
+        )),
         CommandArgs::VoiceGetCapabilities => CommandResult::Ok(
             CommandResponse::VoiceCapabilities(
                 gilvave_core::dto::voice::MediaBackendCapability::FallbackWeb,

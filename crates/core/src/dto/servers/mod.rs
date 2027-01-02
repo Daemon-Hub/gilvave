@@ -37,8 +37,21 @@ pub struct Server {
 pub struct MemberView {
     pub user_id: UserId,
     pub username: String,
+    #[serde(default)]
+    pub display_name: String,
     #[serde(deserialize_with = "crate::files::deserialize_image")]
     pub avatar: String,
+}
+
+impl MemberView {
+    #[must_use]
+    pub fn display_name(&self) -> &str {
+        if self.display_name.is_empty() {
+            &self.username
+        } else {
+            &self.display_name
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]

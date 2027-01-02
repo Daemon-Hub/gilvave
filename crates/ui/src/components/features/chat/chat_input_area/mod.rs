@@ -318,6 +318,25 @@ where
         is_attach_menu_open.set(false);
     };
 
+    let on_native_items = move |items: Vec<crate::utils::NativePickedItem>| {
+        for item in items {
+            match item {
+                crate::utils::NativePickedItem::File(file) => add_pending_file(file),
+                crate::utils::NativePickedItem::TooLarge { name, size } => {
+                    crate::components::ui::context_menu::clipboard::show_toast(
+                        &modal_context,
+                        true,
+                        format!(
+                            "Файл «{name}» ({:.1} МБ) превышает максимальный лимит {} МБ",
+                            size as f64 / (1024.0 * 1024.0),
+                            gilvave_core::files::MAX_FILE_SIZE_MB
+                        ),
+                    );
+                }
+            }
+        }
+    };
+
     let ensure_caret_at_start = |target: Option<web_sys::EventTarget>| {
         if let Some(target) = target
             && let Ok(el) = target.dyn_into::<HtmlElement>()
@@ -395,7 +414,11 @@ where
                         })
                     }
 
-                    AttachMenu(is_open=is_attach_menu_open, on_file_selected=on_file_selected)
+                    AttachMenu(
+                        is_open=is_attach_menu_open,
+                        on_file_selected=on_file_selected,
+                        on_native_items=on_native_items,
+                    )
 
                     EmojiPicker(
                         is_open=is_emoji_modal_open,

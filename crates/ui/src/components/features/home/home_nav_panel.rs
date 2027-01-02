@@ -82,9 +82,23 @@ pub fn HomeNavPanel() -> View {
 
                 (if friends_signal.with(|f| f.is_empty()) {
                     view! {
-                        div(class="dm-empty-hint", on:click=on_friends_click) {
-                            span { "Нет активных чатов" }
-                            small { "Нажмите здесь, чтобы найти друга" }
+                        div(class="dm-empty-state") {
+                            div(class="dm-empty-icon", aria-hidden="true") {
+                                svg(
+                                    viewBox="0 0 24 24",
+                                    width="28",
+                                    height="28",
+                                    fill="none",
+                                    stroke="currentColor",
+                                    stroke-width="1.75",
+                                    stroke-linecap="round",
+                                    stroke-linejoin="round",
+                                ) {
+                                    path(d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z")
+                                    line(x1="8.5", y1="12", x2="15.5", y2="12", stroke-dasharray="2 3")
+                                }
+                            }
+                            p(class="dm-empty-text") { "Личных чатов нет" }
                         }
                     }
                 } else {

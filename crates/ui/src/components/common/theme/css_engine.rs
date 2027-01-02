@@ -32,6 +32,9 @@ pub(crate) fn is_safe_css_value(val: &str) -> bool {
     if val.is_empty() || val.len() > 400 {
         return false;
     }
+    if val.bytes().any(|b| b < 0x20 || b == 0x7F) {
+        return false;
+    }
     let lower = val.to_ascii_lowercase();
     !val.contains('{')
         && !val.contains('}')
@@ -39,14 +42,22 @@ pub(crate) fn is_safe_css_value(val: &str) -> bool {
         && !val.contains('<')
         && !val.contains('>')
         && !val.contains('\\')
-        && !val.contains('\n')
-        && !val.contains('\r')
+        && !val.contains('"')
+        && !val.contains('\'')
         && !val.contains("/*")
         && !val.contains("*/")
         && !lower.contains("@import")
         && !lower.contains("url(")
+        && !lower.contains("image-set(")
+        && !lower.contains("src(")
+        && !lower.contains("cross-fade(")
+        && !lower.contains("element(")
         && !lower.contains("expression(")
         && !lower.contains("javascript:")
+        && !lower.contains("http://")
+        && !lower.contains("https://")
+        && !lower.contains("data:")
+        && !lower.contains("file:")
 }
 
 pub(crate) fn parse_hex_rgb(color: &str) -> Option<(u8, u8, u8)> {
@@ -120,6 +131,47 @@ pub fn download_json_file(filename: &str, content: &str) {
         let _ = el.set_attribute("download", filename);
         if let Ok(html_el) = el.dyn_into::<web_sys::HtmlElement>() {
             html_el.click();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_safe_css_value;
+
+    #[test]
+    fn test_is_safe_css_value_blocks_exfiltration_and_injection() {
+        for bad in [
+            r#"image-set("https://evil.com/t.png" 1x)"#,
+            r#"-webkit-image-set("https://evil.com/t.png" 1x)"#,
+            "url(https://evil.com/a.png)",
+            r#"src("https://evil.com/a")"#,
+            "cross-fade(red, blue)",
+            "element(#header)",
+            "@import url(x)",
+            "red; } body { display: none",
+            "expression(alert(1))",
+            "javascript:alert(1)",
+            "rgba(0,0,0,1)\0",
+            "'#fff'",
+            "\"#fff\"",
+            "https://evil.com/a.css",
+            "http://127.0.0.1/a.css",
+            "data:image/svg+xml,x",
+            "file:///etc/passwd",
+        ] {
+            assert!(!is_safe_css_value(bad), "expected unsafe CSS value: {bad:?}");
+        }
+
+        for good in [
+            "#0d1117",
+            "rgba(9, 13, 19, 0.55)",
+            "linear-gradient(135deg, #58a6ff, #bc8cff)",
+            "0 4px 16px rgba(0, 0, 0, 0.35)",
+            "drop-shadow(0 0 6px #fff)",
+            "color-mix(in srgb, #58a6ff 80%, transparent)",
+        ] {
+            assert!(is_safe_css_value(good), "expected safe CSS value: {good:?}");
         }
     }
 }

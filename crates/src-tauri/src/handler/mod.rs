@@ -3,6 +3,8 @@ mod files;
 mod proxy;
 mod voice;
 
+pub(crate) use files::is_redirect_target_allowed;
+
 use gilvave_core::{
     dto::command::{CommandArgs, CommandResponse, CommandResult},
     error::{ErrorCode, ErrorInfo},
@@ -260,9 +262,20 @@ pub async fn handle_command(
             .await
             .map_err(|_| ());
         }
+        CommandArgs::PickFiles {
+            kind,
+            multiple,
+            max_bytes,
+        } => files::pick_files(&window, kind, multiple, max_bytes).await,
+        CommandArgs::ReadPickedFile { token, max_bytes } => {
+            return files::read_picked_file(&token, max_bytes)
+                .await
+                .map_err(|_| ());
+        }
         cmd @ (CommandArgs::SaveCachedFile { .. }
         | CommandArgs::OpenFile { .. }
-        | CommandArgs::SaveFileToDownloads { .. }) => {
+        | CommandArgs::SaveFileToDownloads { .. }
+        | CommandArgs::CancelFileDownload { .. }) => {
             files::handle_file_command(cmd, &window, db_arc, &http_client).await
         }
         cmd @ (CommandArgs::VoiceGetCapabilities

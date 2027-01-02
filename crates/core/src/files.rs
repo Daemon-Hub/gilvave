@@ -387,8 +387,25 @@ pub fn canonicalize_media_url(url: &str, base_http_url: &str) -> String {
     trimmed.to_string()
 }
 
+fn is_valid_internal_file_ref(rest: &str) -> bool {
+    let trimmed = rest.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("//")
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+    {
+        return false;
+    }
+    let id_part = trimmed
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    !id_part.is_empty() && !id_part.contains('/') && id_part.parse::<FileId>().is_ok()
+}
+
 /// Validates external/internal URLs before embedding them into DOM links, images, or markdown.
-/// Blocks dangerous schemes (`javascript:`, `data:`, `vbscript:`, etc.) and ASCII control characters.
+/// Blocks dangerous schemes (`javascript:`, `data:`, `vbscript:`, arbitrary `file://`), and ASCII control characters.
 #[must_use]
 pub fn is_safe_url(raw_url: &str, allow_blob: bool) -> bool {
     let trimmed = raw_url.trim();
@@ -399,7 +416,7 @@ pub fn is_safe_url(raw_url: &str, allow_blob: bool) -> bool {
         return false;
     }
 
-    if trimmed.starts_with('/') && !trimmed.starts_with("//") {
+    if trimmed.starts_with('/') && !trimmed.starts_with("//") && !trimmed.starts_with("/\\") {
         return true;
     }
     if trimmed.starts_with('#') {
@@ -407,12 +424,13 @@ pub fn is_safe_url(raw_url: &str, allow_blob: bool) -> bool {
     }
 
     let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("mailto:")
-        || lower.starts_with("file:")
-        || lower.starts_with("file_id:")
-    {
+    if lower.starts_with("file_id:") {
+        return is_valid_internal_file_ref(&trimmed["file_id:".len()..]);
+    }
+    if lower.starts_with("file:") {
+        return is_valid_internal_file_ref(&trimmed["file:".len()..]);
+    }
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:") {
         return true;
     }
 
@@ -585,16 +603,35 @@ mod tests {
             "https://127.0.0.1:3131"
         ));
 
+        let fid = FileId::new();
         assert!(is_safe_url("https://gilvave.com/x", false));
+        assert!(is_safe_url("mailto:user@example.com", false));
         assert!(is_safe_url("/files/123", false));
+        assert!(is_safe_url(&format!("file:{fid}"), false));
+        assert!(is_safe_url(&format!("file_id:{fid}"), false));
+        assert!(is_safe_url(&format!("FILE:{fid}?preview=1"), false));
         assert!(is_safe_url("blob:https://127.0.0.1/abc", true));
         assert!(!is_safe_url("blob:https://127.0.0.1/abc", false));
-        assert!(!is_safe_url("javascript:alert(1)", false));
-        assert!(!is_safe_url("java\nscript:alert(1)", true));
-        assert!(!is_safe_url(
+
+        for unsafe_url in [
+            "javascript:alert(1)",
+            "JaVaScRiPt:alert(1)",
+            "\tjavascript:alert(1)",
+            "java\nscript:alert(1)",
+            "vbscript:msgbox(1)",
             "data:text/html,<script>alert(1)</script>",
-            true
-        ));
+            "data:image/svg+xml,<svg onload=alert(1)>",
+            "file:///etc/passwd",
+            "file:///C:/Windows/win.ini",
+            "file://127.0.0.1/c$/boot.ini",
+            "FILE://attacker.example/share/x",
+            "file:not-a-uuid",
+            "file_id:../secret",
+            "//evil.com/x",
+            "/\\evil.com/x",
+        ] {
+            assert!(!is_safe_url(unsafe_url, true), "expected unsafe: {unsafe_url:?}");
+        }
     }
 
     #[test]

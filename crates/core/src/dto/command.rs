@@ -28,6 +28,31 @@ pub enum CachedHistory {
     Around(MessageId),
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FileDownloadProgress {
+    pub file_id: String,
+    pub downloaded: u64,
+    pub total: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FilePickerKind {
+    Images,
+    Media,
+    Json,
+    Any,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PickedFileMeta {
+    /// Present when the selected regular file is non-empty and within `max_bytes`.
+    /// `None` when the file exceeds `max_bytes` or is empty, so the UI can report
+    /// the limit without transferring file contents.
+    pub token: Option<String>,
+    pub name: String,
+    pub size: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WebviewMemoryTarget {
     Normal,
@@ -117,6 +142,18 @@ pub enum CommandArgs {
         file_id: String,
         filename: String,
         download_url: Option<String>,
+    },
+    CancelFileDownload {
+        file_id: String,
+    },
+    PickFiles {
+        kind: FilePickerKind,
+        multiple: bool,
+        max_bytes: u64,
+    },
+    ReadPickedFile {
+        token: String,
+        max_bytes: u64,
     },
     // Native Voice & Streaming Commands (Desktop/Mobile hardware backend)
     VoiceGetCapabilities,
@@ -217,6 +254,8 @@ pub enum CommandResponse {
     GetCachedMedia(Option<String>),
     OpenFile,
     SaveFileToDownloads(String),
+    CancelFileDownload,
+    PickFiles(Vec<PickedFileMeta>),
     // Native Voice & Streaming Responses
     VoiceCapabilities(MediaBackendCapability),
     VoiceCaptureTargets(Vec<CaptureTargetInfo>),

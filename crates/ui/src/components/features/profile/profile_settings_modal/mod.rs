@@ -219,7 +219,7 @@ pub fn ProfileSettingsModal() -> View {
 
                 div(class="profile-modal-layout") {
                     nav(class="profile-sidebar-tabs", aria-label="Разделы настроек") {
-                        crate::components::features::identity::SettingsIdentity(name=draft.username, pictures=draft.pictures)
+                        crate::components::features::identity::SettingsIdentity(name=draft.name, pictures=draft.pictures)
                         h4 { "Настройки" }
                         (SettingsTab::ALL.into_iter().map(|tab| {
                             view! {

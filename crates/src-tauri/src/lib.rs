@@ -114,7 +114,20 @@ pub fn build_http_client(
     mode: &ProxyMode,
     bridge_port: Option<u16>,
 ) -> Result<reqwest::Client, reqwest::Error> {
-    let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(15));
+    let mut builder = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 {
+                return attempt.error("too many redirects");
+            }
+            if !handler::is_redirect_target_allowed(
+                attempt.url().as_str(),
+                gilvave_core::settings::BASE_HTTP_URL,
+            ) {
+                return attempt.error("redirect to forbidden host blocked");
+            }
+            attempt.follow()
+        }));
     #[cfg(target_os = "android")]
     {
         match proxy::upstream::https::build_client_config(vec![b"http/1.1".to_vec()]) {
@@ -208,10 +221,6 @@ fn setup_windows_app_id() {
     }
 }
 
-// TODO(security): Before production release, remove `--ignore-certificate-errors` from
-// `additionalBrowserArgs` in `crates/src-tauri/tauri.conf.json` (move it to a dev-only config)
-// so an untrusted proxy cannot MITM WebView TLS traffic. Currently kept for local dev/testing
-// with self-signed certificates.
 // TODO(security): Before production release, replace `"csp": null` in
 // `crates/src-tauri/tauri.conf.json` with a strict Content Security Policy restricting
 // `connect-src` to API/WS/CDN/TURN so XSS cannot silently reconfigure proxy settings or
@@ -300,8 +309,12 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             {
                 let mut browser_args = String::from(
-                    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --ignore-certificate-errors --autoplay-policy=no-user-gesture-required",
+                    "--disable-features=msWebOOUI,msPdfOOUI --autoplay-policy=no-user-gesture-required",
                 );
+                #[cfg(debug_assertions)]
+                {
+                    browser_args.push_str(" --ignore-certificate-errors");
+                }
                 match (&startup_mode, startup_port) {
                     (ProxyMode::Direct, _) => {
                         browser_args.push_str(" --no-proxy-server");

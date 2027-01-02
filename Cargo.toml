@@ -34,6 +34,8 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 webview2-com = "0.39.1"
 windows-core = "0.62.2"
 web-sys = { version = "0.3.107", features = [
+    "AbortController",
+    "AbortSignal",
     "AnalyserNode",
     "AudioContext",
     "AudioDestinationNode",
@@ -55,6 +57,7 @@ web-sys = { version = "0.3.107", features = [
     "Element",
     "File",
     "FileList",
+    "FilePropertyBag",
     "FileReader",
     "FormData",
     "GainNode",
@@ -85,6 +88,8 @@ web-sys = { version = "0.3.107", features = [
     "NodeList",
     "Range",
     "PointerEvent",
+    "ReadableStream",
+    "ReadableStreamDefaultReader",
     "Request",
     "RequestCredentials",
     "RequestInit",

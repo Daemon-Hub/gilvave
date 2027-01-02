@@ -3,11 +3,44 @@
 use sycamore::prelude::*;
 use web_sys::Event;
 
+use crate::utils::NativePickedItem;
+
 #[component(inline_props)]
-pub(crate) fn AttachMenu<F>(is_open: Signal<bool>, on_file_selected: F) -> View
+pub(crate) fn AttachMenu<F, G>(
+    is_open: Signal<bool>,
+    on_file_selected: F,
+    on_native_items: G,
+) -> View
 where
     F: Fn(Event) + Copy + 'static,
+    G: Fn(Vec<NativePickedItem>) + Copy + 'static,
 {
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = on_native_items;
+    let pick_native =
+        move |e: web_sys::MouseEvent, kind: gilvave_core::dto::command::FilePickerKind| {
+            if !crate::utils::is_webview2() {
+                return;
+            }
+            e.prevent_default();
+            e.stop_propagation();
+            is_open.set(false);
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = kind;
+            #[cfg(target_arch = "wasm32")]
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Ok(items) = crate::utils::pick_native_files(
+                    kind,
+                    true,
+                    gilvave_core::files::MAX_FILE_SIZE_BYTES,
+                )
+                .await
+                {
+                    on_native_items(items);
+                }
+            });
+        };
+
     view! {
         // Hidden file inputs for media and files
         input(
@@ -36,6 +69,9 @@ where
                     label(
                         r#for="chat-attach-media-input",
                         class="chat-attach-menu-item",
+                        on:click=move |e: web_sys::MouseEvent| {
+                            pick_native(e, gilvave_core::dto::command::FilePickerKind::Media);
+                        },
                     ) {
                         span(class="attach-item-icon media") {
                             svg(viewBox="0 0 24 24") {
@@ -49,6 +85,9 @@ where
                     label(
                         r#for="chat-attach-file-input",
                         class="chat-attach-menu-item",
+                        on:click=move |e: web_sys::MouseEvent| {
+                            pick_native(e, gilvave_core::dto::command::FilePickerKind::Any);
+                        },
                     ) {
                         span(class="attach-item-icon file") {
                             svg(viewBox="0 0 24 24") {

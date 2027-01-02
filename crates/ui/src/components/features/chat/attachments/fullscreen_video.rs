@@ -221,7 +221,12 @@ pub fn FullscreenVideoModal(active: ActiveFullscreenVideo) -> View {
         .map(|fid| format!("{}/files/{}", gilvave_core::settings::BASE_HTTP_URL, fid));
     let active_video_src = create_signal(canonical_url.clone());
 
-    let download_url = canonical_url;
+    let download_url = if gilvave_core::files::is_safe_url(&canonical_url, true) {
+        canonical_url.clone()
+    } else {
+        "#".to_string()
+    };
+    let _ = canonical_url;
     let download_name = active.title.clone();
 
     let overlay_class = move || {

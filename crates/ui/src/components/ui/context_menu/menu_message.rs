@@ -274,6 +274,9 @@ pub(crate) fn build_message_menu(
                         {
                             Ok(_) => {
                                 if let Some(m) = m_ctx.as_ref() {
+                                    if m.file_cache_rev.is_alive() {
+                                        m.file_cache_rev.update(|v| *v = v.wrapping_add(1));
+                                    }
                                     show_toast(
                                         m,
                                         false,

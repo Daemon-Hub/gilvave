@@ -30,25 +30,31 @@ impl SaveState {
     }
 }
 
+fn is_supported_image_file(mime: &str, filename: &str) -> bool {
+    let mime_lower = mime.trim().to_ascii_lowercase();
+    if matches!(
+        mime_lower.as_str(),
+        "image/jpeg" | "image/pjpeg" | "image/png" | "image/x-png" | "image/webp"
+    ) {
+        return true;
+    }
+    if mime_lower.is_empty() || mime_lower == "application/octet-stream" {
+        let ext = gilvave_core::files::get_file_extension(filename, "").to_ascii_lowercase();
+        return matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp");
+    }
+    false
+}
+
 #[component(inline_props)]
 fn ChoosePicture(kind: PictureKind, picture: Signal<Picture>) -> View {
     let modal = use_context::<UiModalContext>();
     let error = create_signal("");
-    let chosen = move |event: web_sys::Event| {
-        let Some(input) = event
-            .target()
-            .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
-        else {
-            return;
-        };
-        let Some(file) = input.files().and_then(|files| files.item(0)) else {
-            return;
-        };
-        input.set_value("");
-        if !matches!(
-            file.type_().as_str(),
-            "image/jpeg" | "image/png" | "image/webp"
-        ) {
+    #[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables))]
+    let picking = create_signal(false);
+    let input_ref = create_node_ref();
+    #[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables))]
+    let apply_file = move |file: web_sys::File| {
+        if !is_supported_image_file(&file.type_(), &file.name()) {
             error.set("Выберите PNG, JPEG или WebP");
             return;
         }
@@ -68,13 +74,75 @@ fn ChoosePicture(kind: PictureKind, picture: Signal<Picture>) -> View {
             Err(message) => error.set(message),
         }
     };
+    let open_picker = move |_| {
+        if crate::utils::is_webview2() {
+            #[cfg(target_arch = "wasm32")]
+            {
+                if picking.get_untracked() {
+                    return;
+                }
+                picking.set(true);
+                wasm_bindgen_futures::spawn_local(async move {
+                    let result = crate::utils::pick_native_files(
+                        gilvave_core::dto::command::FilePickerKind::Images,
+                        false,
+                        10 * 1024 * 1024,
+                    )
+                    .await;
+                    picking.set(false);
+                    match result {
+                        Ok(items) => match items.into_iter().next() {
+                            Some(crate::utils::NativePickedItem::File(file)) => apply_file(file),
+                            Some(crate::utils::NativePickedItem::TooLarge { .. }) => {
+                                error.set("Максимальный размер файла 10 МБ");
+                            }
+                            None => {}
+                        },
+                        Err(_) => error.set("Не удалось открыть файл"),
+                    }
+                });
+            }
+            return;
+        }
+        if let Some(input) = input_ref
+            .try_get()
+            .and_then(|n| n.dyn_into::<web_sys::HtmlInputElement>().ok())
+        {
+            input.click();
+        }
+    };
+    let chosen = move |event: web_sys::Event| {
+        let Some(input) = event
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+        else {
+            return;
+        };
+        let Some(file) = input.files().and_then(|files| files.item(0)) else {
+            return;
+        };
+        input.set_value("");
+        apply_file(file);
+    };
     let exists = create_selector(move || picture.with(|p| !p.src().is_empty()));
     let (w, h) = kind.dimensions();
     view! {
         div(class="picture-field") {
             div(class="picture-label") { strong { (kind.label()) } small { (format!("{w} × {h}")) } }
-            label(class="picture-upload") {
-                input(r#type="file",aria-label=format!("Выбрать изображение: {}",kind.label()),accept="image/jpeg,image/png,image/webp", on:change=chosen)
+            input(
+                r#ref=input_ref,
+                r#type="file",
+                class="picture-file-input",
+                aria-hidden="true",
+                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp",
+                on:change=chosen,
+            )
+            button(
+                r#type="button",
+                class="picture-upload",
+                aria-label=format!("Выбрать изображение: {}", kind.label()),
+                on:click=open_picker,
+            ) {
                 ImageIcon()
                 (if exists.get() { "Заменить" } else { "Выбрать" })
             }
@@ -103,14 +171,18 @@ pub fn IdentityCard(
     view! {
         div(class="identity-card",data-kind=if server { "server" } else { "user" }) {
             div(class="identity-banner") {
-                (if let Some(src)=pictures.banner.with(|p| (!p.src().is_empty()).then(||p.src().to_owned())) {
-                    view! { img(src=src,alt=banner.label()) }
+                (move || if let Some(src)=pictures.banner.with(|p| (!p.src().is_empty()).then(||p.src().to_owned())) {
+                    let img_ref = create_node_ref();
+                    let load = create_signal(crate::components::common::media::ImageLoad::Original);
+                    view! { img(r#ref=img_ref, src=src, alt=banner.label(), on:error=crate::components::common::media::ImageLoad::error_handler(load, img_ref)) }
                 } else {view!{}})
             }
             div(class="identity-heading") {
                 div(class="identity-photo") {
-                    (if let Some(src)=pictures.avatar.with(|p| (!p.src().is_empty()).then(||p.src().to_owned())) {
-                        view! { img(src=src,alt=avatar.label()) }
+                    (move || if let Some(src)=pictures.avatar.with(|p| (!p.src().is_empty()).then(||p.src().to_owned())) {
+                        let img_ref = create_node_ref();
+                        let load = create_signal(crate::components::common::media::ImageLoad::Original);
+                        view! { img(r#ref=img_ref, src=src, alt=avatar.label(), on:error=crate::components::common::media::ImageLoad::error_handler(load, img_ref)) }
                     } else {
                         let initial=name.with(|n| n.trim().chars().next().unwrap_or('?').to_uppercase().to_string());
                         view! { span(aria-hidden="true") { (initial) } }
@@ -160,14 +232,18 @@ pub fn SettingsIdentity(name: Signal<String>, pictures: Pictures) -> View {
     view! {
         div(class="settings-identity") {
             div(class="settings-banner") {
-                (if pictures.banner.with(|p| !p.src().is_empty()) {
-                    view! { img(src=pictures.banner.with(|p| p.src().to_owned()), alt="") }
+                (move || if let Some(src) = pictures.banner.with(|p| (!p.src().is_empty()).then(|| p.src().to_owned())) {
+                    let img_ref = create_node_ref();
+                    let load = create_signal(crate::components::common::media::ImageLoad::Original);
+                    view! { img(r#ref=img_ref, src=src, alt="", on:error=crate::components::common::media::ImageLoad::error_handler(load, img_ref)) }
                 } else { view! {} })
             }
             div(class="settings-identity-name") {
                 div(class="settings-avatar") {
-                    (if pictures.avatar.with(|p| !p.src().is_empty()) {
-                        view! { img(src=pictures.avatar.with(|p| p.src().to_owned()), alt="") }
+                    (move || if let Some(src) = pictures.avatar.with(|p| (!p.src().is_empty()).then(|| p.src().to_owned())) {
+                        let img_ref = create_node_ref();
+                        let load = create_signal(crate::components::common::media::ImageLoad::Original);
+                        view! { img(r#ref=img_ref, src=src, alt="", on:error=crate::components::common::media::ImageLoad::error_handler(load, img_ref)) }
                     } else {
                         let initial = name.with(|n| n.chars().next().unwrap_or('?').to_uppercase().to_string());
                         view! { span(aria-hidden="true") { (initial) } }
@@ -176,5 +252,26 @@ pub fn SettingsIdentity(name: Signal<String>, pictures: Pictures) -> View {
                 strong { (name.get_clone()) }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_supported_image_file;
+
+    #[test]
+    fn supported_image_check_accepts_windows_empty_mime_by_extension() {
+        assert!(is_supported_image_file("image/png", "pic"));
+        assert!(is_supported_image_file("image/jpeg", "pic"));
+        assert!(is_supported_image_file("image/webp", "pic"));
+        assert!(is_supported_image_file("image/x-png", "pic.png"));
+        assert!(is_supported_image_file("", "avatar.PNG"));
+        assert!(is_supported_image_file(
+            "application/octet-stream",
+            "banner.webp"
+        ));
+        assert!(!is_supported_image_file("image/svg+xml", "icon.svg"));
+        assert!(!is_supported_image_file("", "doc.pdf"));
+        assert!(!is_supported_image_file("image/gif", "anim.gif"));
     }
 }

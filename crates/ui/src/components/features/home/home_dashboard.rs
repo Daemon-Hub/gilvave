@@ -64,13 +64,17 @@ fn dashboard_main_view(
     };
 
     let greeting_text = create_memo(move || {
-        user_profile.username.with(|u_name| {
-            if u_name.is_empty() {
-                "Добро пожаловать в Gilvave! 👋".to_string()
-            } else {
-                format!("Добро пожаловать, {u_name}! 👋")
-            }
-        })
+        let display = user_profile.display_name.get_clone();
+        let name = if display.is_empty() {
+            user_profile.username.get_clone()
+        } else {
+            display
+        };
+        if name.is_empty() {
+            "Добро пожаловать в Gilvave! 👋".to_string()
+        } else {
+            format!("Добро пожаловать, {name}! 👋")
+        }
     });
 
     view! {

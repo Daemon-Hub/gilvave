@@ -11,10 +11,9 @@ fn main() {
     {
         write_extra_ca(&PathBuf::from(&ca_path), &dest, "GILVAVE_EXTRA_CA_PEM");
     } else if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android")
+        && env::var("PROFILE").as_deref() == Ok("debug")
         && let Some(manifest_dir) = env::var_os("CARGO_MANIFEST_DIR")
     {
-        // TODO(security): Remove this dev fallback before production release, aligned with
-        // res/xml/network_security_config.xml moving @raw/local_ca into <debug-overrides>.
         let android_ca =
             PathBuf::from(manifest_dir).join("gen/android/app/src/main/res/raw/local_ca.crt");
         if android_ca.exists() {

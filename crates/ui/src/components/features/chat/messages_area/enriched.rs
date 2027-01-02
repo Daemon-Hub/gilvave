@@ -18,6 +18,7 @@ use crate::{
 pub(super) struct Avatars {
     by_id: HashMap<UserId, Rc<str>>,
     by_name: HashMap<String, Rc<str>>,
+    names: HashMap<UserId, Rc<str>>,
 }
 
 impl Avatars {
@@ -26,24 +27,42 @@ impl Avatars {
         friends: &[FriendView],
         me: Option<UserId>,
         username: &str,
+        display_name: &str,
         avatar: &str,
     ) -> Self {
         let capacity = members.len() + friends.len() + 1;
         let mut avatars = Self {
             by_id: HashMap::with_capacity(capacity),
             by_name: HashMap::with_capacity(capacity),
+            names: HashMap::with_capacity(capacity),
         };
         for member in members {
-            avatars.insert(Some(member.user_id), &member.username, &member.avatar);
+            let label = member.display_name();
+            avatars.insert(Some(member.user_id), &member.username, label, &member.avatar);
         }
         for friend in friends {
-            avatars.insert(Some(friend.id), &friend.username, &friend.avatar);
+            let label = if friend.display_name.is_empty() {
+                &friend.username
+            } else {
+                &friend.display_name
+            };
+            avatars.insert(Some(friend.id), &friend.username, label, &friend.avatar);
         }
-        avatars.insert(me, username, avatar);
+        let my_label = if display_name.is_empty() {
+            username
+        } else {
+            display_name
+        };
+        avatars.insert(me, username, my_label, avatar);
         avatars
     }
 
-    fn insert(&mut self, id: Option<UserId>, name: &str, url: &str) {
+    fn insert(&mut self, id: Option<UserId>, username: &str, display_name: &str, url: &str) {
+        if let Some(id) = id
+            && !display_name.is_empty()
+        {
+            self.names.insert(id, display_name.into());
+        }
         if url.is_empty() {
             return;
         }
@@ -51,7 +70,10 @@ impl Avatars {
         if let Some(id) = id {
             self.by_id.insert(id, Rc::clone(&url));
         }
-        self.by_name.insert(name.to_owned(), url);
+        if !display_name.is_empty() && display_name != username {
+            self.by_name.insert(display_name.to_owned(), Rc::clone(&url));
+        }
+        self.by_name.insert(username.to_owned(), url);
     }
 
     fn for_author(&self, msg: &MessageView) -> Option<Rc<str>> {
@@ -59,6 +81,10 @@ impl Avatars {
             .and_then(|id| self.by_id.get(&id))
             .or_else(|| self.by_name.get(&msg.author_name))
             .cloned()
+    }
+
+    fn name_for_author(&self, msg: &MessageView) -> Option<Rc<str>> {
+        msg.author_id.and_then(|id| self.names.get(&id)).cloned()
     }
 }
 
@@ -73,6 +99,7 @@ pub struct EnrichedMessage {
 pub struct RowKey {
     pub id: MessageId,
     revision: u64,
+    pub author_name: Option<Rc<str>>,
     pub avatar_url: Option<Rc<str>>,
     pub is_first: bool,
     pub date_divider: Option<Rc<str>>,
@@ -103,6 +130,7 @@ pub(super) fn compute_enriched_messages(
             key: RowKey {
                 id: msg.id,
                 revision: revision.finish(),
+                author_name: avatars.name_for_author(msg),
                 avatar_url: if is_first {
                     avatars.for_author(msg)
                 } else {
@@ -153,5 +181,29 @@ mod tests {
         messages[0].content = "updated".into();
         let edited = compute_enriched_messages(&messages, &avatars, None);
         assert!(before[0].key != edited[0].key);
+    }
+
+    #[test]
+    fn display_name_update_rekeys_existing_messages() {
+        let uid = UserId::new();
+        let msg = MessageView {
+            id: MessageId::new(),
+            channel_id: ChannelId::new(),
+            author_id: Some(uid),
+            author_name: "old_nick".into(),
+            content: "hi".into(),
+            edited: false,
+            reply_to_id: None,
+            forwarded_from: None,
+            created_at: time::OffsetDateTime::UNIX_EPOCH,
+            delivery: Default::default(),
+        };
+        let old_avatars = Avatars::new(&[], &[], Some(uid), "old_nick", "Old Name", "");
+        let new_avatars = Avatars::new(&[], &[], Some(uid), "old_nick", "New Name", "");
+        let old_rows = compute_enriched_messages(std::slice::from_ref(&msg), &old_avatars, None);
+        let new_rows = compute_enriched_messages(std::slice::from_ref(&msg), &new_avatars, None);
+        assert_eq!(old_rows[0].key.author_name.as_deref(), Some("Old Name"));
+        assert_eq!(new_rows[0].key.author_name.as_deref(), Some("New Name"));
+        assert!(old_rows[0].key != new_rows[0].key);
     }
 }

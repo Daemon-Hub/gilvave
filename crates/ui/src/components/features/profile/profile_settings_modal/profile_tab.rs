@@ -13,7 +13,7 @@ use wasm_bindgen_futures::spawn_local;
 #[derive(Clone, Copy)]
 pub struct ProfileDraft {
     pub username: Signal<String>,
-    name: Signal<String>,
+    pub name: Signal<String>,
     bio: Signal<String>,
     pub pictures: Pictures,
     pub state: Signal<SaveState>,
@@ -63,6 +63,7 @@ pub fn ProfileTab(draft: ProfileDraft, dirty: ReadSignal<bool>) -> View {
     let user = use_context::<UserProfileContext>();
     let modal = use_context::<UiModalContext>();
     let servers = use_context::<ServerContext>();
+    let channels = use_context::<crate::components::common::ChannelContext>();
     let ProfileDraft {
         username,
         name,
@@ -126,13 +127,28 @@ pub fn ProfileTab(draft: ProfileDraft, dirty: ReadSignal<bool>) -> View {
             match result {
                 Ok(Some(updated)) => {
                     user.apply_profile(&updated);
+                    let updated_display = if updated.profile.name.is_empty() {
+                        updated.username.clone()
+                    } else {
+                        updated.profile.name.clone()
+                    };
                     servers.members.update(|members| {
                         if let Some(me) = members.iter_mut().find(|m| m.user_id == uid) {
                             let me = std::rc::Rc::make_mut(me);
                             me.username.clone_from(&updated.username);
+                            me.display_name.clone_from(&updated_display);
                             updated.avatar().clone_into(&mut me.avatar);
                         }
                     });
+                    if channels.messages.is_alive() {
+                        channels.messages.update(|msgs| {
+                            for msg in msgs.iter_mut() {
+                                if msg.author_id == Some(uid) {
+                                    msg.author_name.clone_from(&updated_display);
+                                }
+                            }
+                        });
+                    }
                     show_toast(&modal, false, "Профиль обновлён".into());
                     if username.is_alive() {
                         state.set(SaveState::Editing);

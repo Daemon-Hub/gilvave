@@ -183,7 +183,12 @@ pub fn extract_message_media_and_text(content: &str) -> (Cow<'_, str>, Vec<Parse
                 link_type: LinkType::Inline,
                 dest_url,
                 ..
-            }) => (true, dest_url),
+            }) => {
+                if !gilvave_core::files::is_safe_url(&dest_url, true) {
+                    continue;
+                }
+                (true, dest_url)
+            }
             Event::Start(Tag::Link {
                 link_type: LinkType::Inline,
                 dest_url,
@@ -193,6 +198,9 @@ pub fn extract_message_media_and_text(content: &str) -> (Cow<'_, str>, Vec<Parse
                 || dest_url.starts_with("blob:")
                 || dest_url.contains("/files/") =>
             {
+                if !gilvave_core::files::is_safe_url(&dest_url, true) {
+                    continue;
+                }
                 (false, dest_url)
             }
             _ => continue,
@@ -299,5 +307,29 @@ mod tests {
         let (edit, pending) = super::extract_attachments_from_markdown(input);
         assert_eq!(text, edit);
         assert_eq!(pending.len(), 1);
+    }
+
+    #[test]
+    fn unsafe_attachment_urls_are_rejected() {
+        for input in [
+            "![clip.mp4](javascript:alert(1))",
+            "![clip.mp4](JaVaScRiPt:alert(1))",
+            "[doc](javascript:alert(1))",
+            "![x](file://attacker/share/a.png)",
+            "[x](file:///etc/passwd)",
+            "![x](data:image/svg+xml,<svg onload=alert(1)>)",
+            "![clip.mp4](/\\evil.com/a.mp4)",
+        ] {
+            let (_text, media) = super::extract_message_media_and_text(input);
+            assert!(media.is_empty(), "expected no attachments for {input:?}");
+        }
+
+        let id = FileId::new();
+        let (_text, media) = super::extract_message_media_and_text(&format!("[doc](file:{id})"));
+        assert_eq!(media.len(), 1);
+        assert!(matches!(
+            &media[0],
+            super::ParsedAttachment::File { file_id: Some(parsed), .. } if *parsed == id
+        ));
     }
 }

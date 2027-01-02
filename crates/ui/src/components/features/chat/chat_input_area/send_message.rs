@@ -229,11 +229,18 @@ pub(crate) fn send_channel_message(
         }
     }
 
+    let optimistic_author = user_profile.display_name.with_untracked(|d| {
+        if !d.is_empty() {
+            d.clone()
+        } else {
+            user_profile.username.get_clone_untracked()
+        }
+    });
     let optimistic_msg = gilvave_core::dto::messages::MessageView {
         id: optimistic_id,
         channel_id,
         author_id: user_profile.user_id.get(),
-        author_name: user_profile.username.get_clone(),
+        author_name: optimistic_author,
         content: optimistic_content,
         edited: false,
         reply_to_id: reply_to,

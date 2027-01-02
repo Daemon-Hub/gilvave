@@ -25,6 +25,12 @@ fn escape_html_attr(raw: &str) -> String {
 fn sanitize_markdown_events<'a>(parser: Parser<'a>) -> impl Iterator<Item = Event<'a>> {
     parser.map(|event| match event {
         Event::Html(raw) | Event::InlineHtml(raw) => Event::Text(raw),
+        Event::Start(Tag::Heading { level, .. }) => Event::Start(Tag::Heading {
+            level,
+            id: None,
+            classes: Vec::new(),
+            attrs: Vec::new(),
+        }),
         Event::Start(Tag::Link {
             link_type,
             dest_url,
@@ -70,7 +76,6 @@ fn markdown_options() -> Options {
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_TASKLISTS);
-    options.insert(Options::ENABLE_HEADING_ATTRIBUTES);
     options
 }
 
@@ -409,5 +414,49 @@ mod tests {
             EmojiPack::Fluent3D,
         );
         assert!(!link_attr.contains("onclick=\"alert"));
+
+        let heading_xss =
+            r#"# Title { autofocus tabindex=0 onfocus="alert(1)" style="color:red" }"#;
+        for html in [
+            render_markdown(heading_xss),
+            render_chat_markdown(heading_xss, EmojiPack::Fluent3D),
+        ] {
+            assert_eq!(
+                html.trim(),
+                r#"<h1>Title { autofocus tabindex=0 onfocus="alert(1)" style="color:red" }</h1>"#
+            );
+        }
+
+        for (md, forbidden) in [
+            ("[smb](file://attacker.example/share/leak)", "file://"),
+            ("[local](file:///etc/passwd)", "file:///"),
+            ("[case](JaVaScRiPt:alert(1))", "javascript:"),
+            ("[vb](vbscript:msgbox(1))", "vbscript:"),
+            ("[data](data:text/html,<script>alert(1)</script>)", "data:"),
+        ] {
+            let html = render_chat_markdown(md, EmojiPack::Fluent3D);
+            assert!(
+                !html.to_ascii_lowercase().contains(forbidden),
+                "unexpected {forbidden:?} in {html:?}"
+            );
+            assert!(html.contains(r##"href="#""##), "expected href=\"#\" in {html:?}");
+        }
+
+        let sub_heading = r#"## Sub {#evil .cls onclick="alert(1)"}"#;
+        assert_eq!(
+            render_chat_markdown(sub_heading, EmojiPack::Fluent3D).trim(),
+            r#"<h2>Sub {#evil .cls onclick="alert(1)"}</h2>"#
+        );
+
+        let emoji_trav = render_chat_markdown("<e:apple:../../etc/passwd>", EmojiPack::Fluent3D);
+        let src_val = emoji_trav
+            .split("src=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or("");
+        assert!(
+            !src_val.contains(".."),
+            "unexpected path traversal in emoji src: {src_val:?}"
+        );
     }
 }

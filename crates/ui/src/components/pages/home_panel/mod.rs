@@ -114,6 +114,7 @@ pub fn HomePanel(initial_profile: Signal<Option<UserView>>) -> View {
         pending_attachments: create_signal(Vec::new()),
         pending_deleted_file_ids: create_signal(Vec::new()),
         is_uploading_attachment: create_signal(false),
+        file_cache_rev: create_signal(0),
     };
     provide_context(ui_modal_context);
 
@@ -512,7 +513,7 @@ pub fn HomePanel(initial_profile: Signal<Option<UserView>>) -> View {
         } else {
             view! {}
         })
-        (if let Some(crop) = ui_modal_context.image_crop.get_clone() {
+        (move || if let Some(crop) = ui_modal_context.image_crop.get_clone() {
             view! { crate::components::features::identity::CropDialog(crop=crop) }
         } else { view! {} })
         (move || if let Some(active) = ui_modal_context.active_fullscreen_video.get_clone() {

@@ -73,9 +73,12 @@ where
                         key=|em| em.key.clone(),
                         view=move |row| {
                             let em = row.key;
-                            let Some(message) = channel_context.messages.with_untracked(|msgs| {
+                            let Some(mut message) = channel_context.messages.with_untracked(|msgs| {
                                 msgs.get(row.index).filter(|msg| msg.id == em.id).cloned()
                             }) else { return view! {}; };
+                            if let Some(name) = em.author_name {
+                                message.author_name = name.to_string();
+                            }
                             let date_view = if let Some(date_str) = em.date_divider {
                                 view! {
                                     div(class="chat-date-divider") {

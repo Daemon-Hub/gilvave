@@ -118,10 +118,18 @@ pub(super) fn setup_home_session_and_gateway(
                 user_profile.display_name.set(name);
             }
             if let Ok(Some(avatar)) = storage.get_item("gilvave_cached_avatar") {
-                user_profile.avatar.set(avatar);
+                user_profile
+                    .avatar
+                    .set(crate::components::common::media::resolve_canonical_media_url(
+                        &avatar,
+                    ));
             }
             if let Ok(Some(banner)) = storage.get_item("gilvave_cached_banner") {
-                user_profile.banner.set(banner);
+                user_profile
+                    .banner
+                    .set(crate::components::common::media::resolve_canonical_media_url(
+                        &banner,
+                    ));
             }
             if let Ok(Some(bio)) = storage.get_item("gilvave_cached_bio") {
                 user_profile.bio.set(bio);

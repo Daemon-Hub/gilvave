@@ -162,11 +162,14 @@ pub fn MessageItem(message_view: MessageView, avatar_url: String, is_first_in_gr
 
     let user_profile = use_context::<UserProfileContext>();
     let modal_context = use_context::<UiModalContext>();
-    let is_own_message = user_profile
-        .username
-        .with(|u| !u.is_empty() && u == &message_view.author_name)
-        || (message_view.author_id.is_some()
-            && message_view.author_id == user_profile.user_id.get());
+    let is_own_message = (message_view.author_id.is_some()
+        && message_view.author_id == user_profile.user_id.get())
+        || user_profile
+            .username
+            .with(|u| !u.is_empty() && u == &message_view.author_name)
+        || user_profile
+            .display_name
+            .with(|d| !d.is_empty() && d == &message_view.author_name);
 
     let render_status = move || {
         if delivery.is_failed() || delivery == Delivery::Unconfirmed {

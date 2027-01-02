@@ -70,6 +70,33 @@ pub fn ThemeJsonEditorModal() -> View {
         }
     };
 
+    let on_theme_label_click = move |e: web_sys::MouseEvent| {
+        if !crate::utils::is_webview2() {
+            return;
+        }
+        e.prevent_default();
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_futures::spawn_local(async move {
+            let Ok(items) = crate::utils::pick_native_files(
+                gilvave_core::dto::command::FilePickerKind::Json,
+                false,
+                2 * 1024 * 1024,
+            )
+            .await
+            else {
+                return;
+            };
+            if let Some(crate::utils::NativePickedItem::File(file)) = items.into_iter().next()
+                && let Ok(js_val) = wasm_bindgen_futures::JsFuture::from(file.text()).await
+                && let Some(content) = js_val.as_string()
+            {
+                json_input.set(content);
+                status_msg.set(String::new());
+                is_error.set(false);
+            }
+        });
+    };
+
     let handle_apply = move || {
         let raw = json_input.get_clone();
         match CustomTheme::from_json_str(&raw) {
@@ -215,6 +242,7 @@ pub fn ThemeJsonEditorModal() -> View {
                                 r#for="theme-editor-file-input",
                                 class="toolbar-btn",
                                 title="Загрузить JSON-файл темы с компьютера",
+                                on:click=on_theme_label_click,
                             ) {
                                 DownloadIcon()
                                 span { "Загрузить из файла (.json)" }

@@ -188,6 +188,7 @@ pub enum HomeTab {
 
 impl UserProfileContext {
     pub fn apply_profile(self, user: &gilvave_core::dto::users::profile::UserView) {
+        let avatar = gilvave_core::files::profile_image_url(user.avatar());
         let banner = gilvave_core::files::profile_image_url(user.banner());
         if let Some(storage) = web_sys::window()
             .and_then(|w| w.local_storage().ok())
@@ -195,16 +196,24 @@ impl UserProfileContext {
         {
             let _ = storage.set_item("gilvave_cached_user_id", &user.id.to_string());
             let _ = storage.set_item("gilvave_cached_username", &user.username);
-            let _ = storage.set_item("gilvave_cached_avatar", user.avatar());
+            let _ = storage.set_item("gilvave_cached_avatar", &avatar);
             let _ = storage.set_item("gilvave_cached_banner", &banner);
             let _ = storage.set_item("gilvave_cached_display_name", &user.profile.name);
             let _ = storage.set_item("gilvave_cached_bio", user.bio());
+        }
+        if crate::utils::is_tauri() {
+            for (url, name) in [(&avatar, "avatar.webp"), (&banner, "banner.webp")] {
+                if url.starts_with("http://") || url.starts_with("https://") {
+                    let mut warm = super::media::cache_viewed_media(url, name);
+                    warm();
+                }
+            }
         }
         if self.user_id.get_untracked() != Some(user.id) {
             self.user_id.set(Some(user.id));
         }
         self.username.set(user.username.clone());
-        self.avatar.set(user.avatar().to_owned());
+        self.avatar.set(avatar);
         self.banner.set(banner);
         self.display_name.set(user.profile.name.clone());
         self.bio.set(user.bio().to_owned());
@@ -280,4 +289,5 @@ pub struct UiModalContext {
     pub pending_attachments: Signal<Vec<super::media::PendingAttachment>>,
     pub pending_deleted_file_ids: Signal<Vec<gilvave_core::ids::FileId>>,
     pub is_uploading_attachment: Signal<bool>,
+    pub file_cache_rev: Signal<u64>,
 }
